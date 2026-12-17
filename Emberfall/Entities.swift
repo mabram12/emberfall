@@ -17,6 +17,17 @@ final class Player {
     var attackCooldown: CGFloat = 0
     var swingId = 0
     var lastSafe = CGPoint.zero
+    var dashTimer: CGFloat = 0
+    var dashCooldown: CGFloat = 0
+    var airDashUsed = false
+    var parryTimer: CGFloat = 0
+    var parryCooldown: CGFloat = 0
+    let parryRing = SKShapeNode(circleOfRadius: 24)
+
+    var isDashing: Bool { dashTimer > 0 }
+    static let dashSpeed: CGFloat = 560
+    static let dashTime: CGFloat = 0.17
+    static let parryWindow: CGFloat = 0.22
 
     static let runSpeed: CGFloat = 200
     static let gravity: CGFloat = 1500
@@ -64,6 +75,33 @@ final class Player {
             .fadeAlpha(to: 1.0, duration: 0.5),
         ])))
         visual.addChild(lantern)
+
+        parryRing.strokeColor = SKColor(hex: 0x9fe8ff)
+        parryRing.fillColor = SKColor(hex: 0x9fe8ff, alpha: 0.12)
+        parryRing.lineWidth = 3
+        parryRing.glowWidth = 4
+        parryRing.position = CGPoint(x: 0, y: 14)
+        parryRing.alpha = 0
+        node.addChild(parryRing)
+    }
+
+    func showParryStance() {
+        parryRing.removeAllActions()
+        parryRing.setScale(0.7)
+        parryRing.alpha = 1
+        parryRing.run(.group([.scale(to: 1.1, duration: Double(Player.parryWindow)),
+                              .sequence([.wait(forDuration: Double(Player.parryWindow)), .fadeOut(withDuration: 0.1)])]))
+    }
+
+    func showDashTrail() {
+        guard let parent = node.parent else { return }
+        let ghost = SKShapeNode(rectOf: CGSize(width: 18, height: 26), cornerRadius: 6)
+        ghost.fillColor = SKColor(hex: 0xff9a4a, alpha: 0.45)
+        ghost.strokeColor = .clear
+        ghost.position = CGPoint(x: body.x, y: body.y + 13)
+        ghost.zPosition = 19
+        parent.addChild(ghost)
+        ghost.run(.sequence([.fadeOut(withDuration: 0.2), .removeFromParent()]))
     }
 
     /// Hitbox of the current sword swing.
@@ -76,6 +114,11 @@ final class Player {
     func render() {
         node.position = CGPoint(x: body.x, y: body.y)
         visual.xScale = facing
+        if isDashing {
+            node.alpha = 1
+            visual.yScale = 0.8
+            return
+        }
         if invuln > 0 {
             node.alpha = (Int(invuln * 20) % 2 == 0) ? 0.35 : 1
         } else {
@@ -257,23 +300,28 @@ final class Projectile {
     var size: CGSize
     var life: CGFloat
     var dead = false
+    var reflected = false
+    let origin: CGPoint
     let node = SKNode()
+    private var ball: SKShapeNode?
 
-    init(kind: Kind, pos: CGPoint, vel: CGVector) {
+    init(kind: Kind, pos: CGPoint, vel: CGVector, color: UInt32 = 0xffb14a, radius: CGFloat = 7) {
         self.kind = kind
         self.pos = pos
         self.vel = vel
+        self.origin = pos
         node.zPosition = 15
         switch kind {
         case .fireball:
-            size = CGSize(width: 12, height: 12)
-            life = 5
-            let f = SKShapeNode(circleOfRadius: 7)
-            f.fillColor = SKColor(hex: 0xffb14a)
+            size = CGSize(width: radius * 1.7, height: radius * 1.7)
+            life = 6
+            let f = SKShapeNode(circleOfRadius: radius)
+            f.fillColor = SKColor(hex: color)
             f.strokeColor = SKColor(hex: 0xff4a1a)
             f.lineWidth = 2
             f.glowWidth = 6
             node.addChild(f)
+            ball = f
         case .shockwave:
             size = CGSize(width: 16, height: 26)
             life = 3
@@ -295,202 +343,46 @@ final class Projectile {
         node.position = pos
     }
 
+    /// Sends the shot back toward `target`, now harmful to enemies instead of the player.
+    func reflect(toward target: CGPoint) {
+        reflected = true
+        life = 4
+        let dx = target.x - pos.x, dy = target.y - pos.y
+        let d = max(1, hypot(dx, dy))
+        vel = CGVector(dx: dx / d * 420, dy: dy / d * 420)
+        ball?.fillColor = SKColor(hex: 0x9fe8ff)
+        ball?.strokeColor = SKColor(hex: 0xffffff)
+    }
+
     var rect: CGRect {
         CGRect(x: pos.x - size.width / 2, y: pos.y - size.height / 2, width: size.width, height: size.height)
     }
 }
 
-// MARK: - Boss: the Molten Warden
+// MARK: - Sentinel turret
 
-final class Boss {
-    enum State { case dormant, intro, idle, walk, leapWindup, leaping, volleyWindup, dying }
-
-    var body = Body(w: 54, h: 72)
-    var state: State = .dormant
-    var t: CGFloat = 0
-    let maxHp = 26
-    var hp = 26
-    var facing: CGFloat = -1
-    var lastSwing = -1
+final class Turret {
+    let pos: CGPoint
     let node = SKNode()
-    let visual = SKNode()
-    let core = SKShapeNode(circleOfRadius: 10)
-    private var enraged = false
+    var timer: CGFloat = 1.2
+    var alive = true
 
-    var phase2: Bool { hp <= maxHp / 2 }
-    var vulnerable: Bool { state != .dormant && state != .intro && state != .dying }
-
-    init(x: CGFloat, y: CGFloat) {
-        body.x = x
-        body.y = y
-        node.zPosition = 12
-        node.addChild(visual)
-
-        let torso = SKShapeNode(rectOf: CGSize(width: 54, height: 52), cornerRadius: 12)
-        torso.fillColor = SKColor(hex: 0x3a2a2a)
-        torso.strokeColor = SKColor(hex: 0x140a0a)
-        torso.lineWidth = 2
-        torso.position = CGPoint(x: 0, y: 30)
-        visual.addChild(torso)
-
-        for side in [-1.0, 1.0] as [CGFloat] {
-            let shoulder = SKShapeNode(circleOfRadius: 13)
-            shoulder.fillColor = SKColor(hex: 0x4c3530)
-            shoulder.strokeColor = SKColor(hex: 0x140a0a)
-            shoulder.lineWidth = 2
-            shoulder.position = CGPoint(x: side * 30, y: 48)
-            visual.addChild(shoulder)
-
-            let leg = SKShapeNode(rectOf: CGSize(width: 14, height: 12), cornerRadius: 3)
-            leg.fillColor = SKColor(hex: 0x2a1e1e)
-            leg.strokeColor = .clear
-            leg.position = CGPoint(x: side * 14, y: 6)
-            visual.addChild(leg)
-
-            let horn = CGMutablePath()
-            horn.move(to: CGPoint(x: side * 10, y: 72))
-            horn.addLine(to: CGPoint(x: side * 22, y: 90))
-            horn.addLine(to: CGPoint(x: side * 16, y: 70))
-            horn.closeSubpath()
-            let h = SKShapeNode(path: horn)
-            h.fillColor = SKColor(hex: 0x1e1414)
-            h.strokeColor = SKColor(hex: 0xff7a2a, alpha: 0.6)
-            visual.addChild(h)
-        }
-
-        let head = SKShapeNode(rectOf: CGSize(width: 34, height: 22), cornerRadius: 6)
-        head.fillColor = SKColor(hex: 0x4a3530)
-        head.strokeColor = SKColor(hex: 0x140a0a)
-        head.lineWidth = 2
-        head.position = CGPoint(x: 0, y: 66)
-        visual.addChild(head)
-
-        let visor = SKShapeNode(rectOf: CGSize(width: 22, height: 4), cornerRadius: 2)
-        visor.fillColor = SKColor(hex: 0xffd27a)
-        visor.strokeColor = .clear
-        visor.glowWidth = 4
-        visor.position = CGPoint(x: 5, y: 67)
-        visual.addChild(visor)
-
-        let cracks = CGMutablePath()
-        cracks.move(to: CGPoint(x: -20, y: 14))
-        cracks.addLine(to: CGPoint(x: -8, y: 26))
-        cracks.addLine(to: CGPoint(x: -14, y: 40))
-        cracks.move(to: CGPoint(x: 18, y: 12))
-        cracks.addLine(to: CGPoint(x: 10, y: 28))
-        cracks.addLine(to: CGPoint(x: 20, y: 44))
-        let c = SKShapeNode(path: cracks)
-        c.strokeColor = SKColor(hex: 0xff6a1a)
-        c.lineWidth = 2
-        c.glowWidth = 2
-        visual.addChild(c)
-
-        core.fillColor = SKColor(hex: 0xff6a1a)
-        core.strokeColor = SKColor(hex: 0xffd27a)
-        core.lineWidth = 2
-        core.glowWidth = 6
-        core.position = CGPoint(x: 0, y: 34)
-        visual.addChild(core)
-        core.run(.repeatForever(.sequence([.scale(to: 1.15, duration: 0.4), .scale(to: 1, duration: 0.4)])))
+    init(pos: CGPoint) {
+        self.pos = pos
+        node.position = pos
+        node.zPosition = 9
+        let housing = SKShapeNode(rectOf: CGSize(width: 26, height: 26), cornerRadius: 5)
+        housing.fillColor = SKColor(hex: 0x3a3440)
+        housing.strokeColor = SKColor(hex: 0x14101a)
+        housing.lineWidth = 2
+        node.addChild(housing)
+        let eye = SKShapeNode(circleOfRadius: 6)
+        eye.fillColor = SKColor(hex: 0xff5a2a)
+        eye.strokeColor = SKColor(hex: 0xffd27a)
+        eye.glowWidth = 5
+        eye.run(.repeatForever(.sequence([.fadeAlpha(to: 0.5, duration: 0.6), .fadeAlpha(to: 1, duration: 0.6)])))
+        node.addChild(eye)
     }
 
-    func wake() {
-        state = .intro
-        t = 1.4
-    }
-
-    func update(_ dt: CGFloat, scene s: GameScene) {
-        let px = s.player.body.x
-        switch state {
-        case .dormant:
-            render()
-            return
-        case .dying:
-            t -= dt
-            render()
-            return
-        case .intro:
-            t -= dt
-            facing = px < body.x ? -1 : 1
-            if t <= 0 { state = .idle; t = 0.4 }
-        case .idle:
-            body.vx = 0
-            facing = px < body.x ? -1 : 1
-            t -= dt
-            if t <= 0 { chooseNext() }
-        case .walk:
-            facing = px < body.x ? -1 : 1
-            body.vx = facing * (phase2 ? 150 : 95)
-            t -= dt
-            if t <= 0 || abs(px - body.x) < 24 { state = .idle; t = phase2 ? 0.25 : 0.45 }
-        case .leapWindup:
-            body.vx = 0
-            t -= dt
-            if t <= 0 {
-                state = .leaping
-                body.vy = 820
-                body.onGround = false
-                let air: CGFloat = 1.1
-                body.vx = max(-360, min(360, (px - body.x) / air))
-            }
-        case .leaping:
-            if body.onGround && body.vy <= 0 {
-                body.vx = 0
-                s.bossLanded(self)
-                state = .idle
-                t = phase2 ? 0.45 : 0.8
-            }
-        case .volleyWindup:
-            body.vx = 0
-            t -= dt
-            if t <= 0 {
-                s.bossVolley(self)
-                state = .idle
-                t = phase2 ? 0.55 : 0.9
-            }
-        }
-
-        if phase2 && !enraged {
-            enraged = true
-            core.fillColor = SKColor(hex: 0xfff0b0)
-            core.glowWidth = 12
-            s.showBanner("The Warden's core ignites!", duration: 2)
-        }
-
-        body.vy = max(body.vy - Player.gravity * dt, -1000)
-        s.move(&body, dt)
-        render()
-    }
-
-    private func chooseNext() {
-        let r = CGFloat.random(in: 0...1)
-        if phase2 && r < 0.35 {
-            state = .volleyWindup
-            t = 0.5
-        } else if r < (phase2 ? 0.7 : 0.55) {
-            state = .leapWindup
-            t = phase2 ? 0.32 : 0.5
-        } else {
-            state = .walk
-            t = 1.2
-        }
-    }
-
-    func render() {
-        node.position = CGPoint(x: body.x, y: body.y)
-        visual.xScale = facing
-        switch state {
-        case .leapWindup, .volleyWindup:
-            visual.yScale = 0.86
-        case .leaping:
-            visual.yScale = 1.08
-        default:
-            visual.yScale = 1
-        }
-    }
-
-    func hit() {
-        hp -= 1
-        visual.run(.sequence([.fadeAlpha(to: 0.35, duration: 0.04), .fadeAlpha(to: 1, duration: 0.08)]))
-    }
+    var rect: CGRect { CGRect(x: pos.x - 13, y: pos.y - 13, width: 26, height: 26) }
 }

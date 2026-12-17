@@ -2,7 +2,13 @@
 
 A short, original metroidvania for iPhone and iPad, built with Swift and SpriteKit. No third-party code, and all art is drawn in code.
 
-You are a lantern-bearer in the Sunken Forge. Explore five linked rooms, find the **Updraft Plume** (a double jump) to reach a sealed path, and defeat **the Molten Warden** in his crucible.
+You are a lantern-bearer in the Sunken Forge. Explore nine linked rooms, earn new abilities from three bosses, and rekindle the forge.
+
+| Ability | How you get it | What it does |
+|---|---|---|
+| Updraft Plume | Shrine of Updraft | Double jump |
+| Dash ➤ | Defeat the Molten Warden | A fast burst with i-frames. Shatters cracked walls. One dash in the air per jump. |
+| Parry ◈ | Defeat the Gloomwing Matron | A short guard window. It reflects fireballs back at their source and staggers enemies and bosses. |
 
 ## Install on your iPhone (Sideloadly)
 
@@ -17,25 +23,31 @@ With a free Apple ID, sideloaded apps expire after 7 days. Re-sign them in Sidel
 
 | Control | Action |
 |---|---|
-| ◀ ▶ (left thumb, you can slide between them) | Move |
-| ⤒ | Jump. Hold it to jump higher. After you find the Updraft Plume, tap again in mid-air. |
+| Left thumb (anywhere on the left half) | Floating joystick: move |
+| ⤒ | Jump. Hold it to jump higher, and tap again in mid-air once you have the Updraft Plume. |
 | ⚔ | Strike |
+| ➤ | Dash (appears once unlocked) |
+| ◈ | Parry (appears once unlocked). Press it just before a hit lands. |
 
-- **Ember shrines** heal you and save your progress. If you die, you come back at the last shrine you touched.
-- **Spikes** hurt and send you back to the last safe ledge.
-- Enemies sometimes drop a glowing orb that heals one heart.
+- **Ember shrines** heal you and save your progress.
+- **Spikes** hurt you and send you back to the last safe ledge.
+- **Cracked walls** shatter when you Dash into them.
+- **Sealed doors** have a sentinel turret in front. Parry its shot back into it to break the seal.
 
 ### Map
 
 ```
-            [D Warden's Threshold] ── [E Crucible: BOSS]
-                    │ (high shaft: needs double jump)
+                                   [H Sealed Forge] ── [I Forgefather's Throne: BOSS 3]
+                                          │ (sealed door: needs Parry)
+[D Warden's Threshold] ── [E Crucible: BOSS 1] ── [F Scorched Span] ── [G Gloomwing Roost: BOSS 2]
+        │ (high shaft: double jump)                (cracked wall: needs Dash)
 [A Ashen Gate] ── [B Cinder Halls] ── [C Shrine of Updraft]
 ```
 
-### The boss: the Molten Warden
-- He walks toward you and leaps at you. When he lands, fire waves run along the floor in both directions, so jump over them.
-- Below half health his core ignites. He moves faster and throws fire volleys.
+### Bosses
+1. **The Molten Warden.** He walks toward you and leaps at you. Fire waves run along the floor when he lands. Below half health he speeds up and throws fireball volleys. Beating him unlocks **Dash**.
+2. **The Gloomwing Matron.** She flies, swoops at you and spits ash bolts. Below half health ash rains down from the ceiling. Parry a swoop to knock her out of the air. Beating her unlocks **Parry**.
+3. **The Forgefather.** His shield blocks your sword. Parry his fire lobs back at him, or parry his charge, to break the shield, then strike. He charges into walls, which brings debris down, and below half health he adds slams.
 
 ## Building
 
@@ -53,7 +65,8 @@ To build locally on a Mac: `brew install xcodegen && xcodegen generate && open E
 |---|---|
 | `Emberfall/Rooms.swift` | Room maps as ASCII tiles, plus their exits. Edit these to add areas. |
 | `Emberfall/GameScene.swift` | Game loop, tile physics, camera, HUD, touch controls, title and victory screens |
-| `Emberfall/Entities.swift` | Player, enemies, projectiles and the boss AI |
+| `Emberfall/Entities.swift` | Player, enemies, projectiles and turrets |
+| `Emberfall/Bosses.swift` | The three bosses and their shared base class |
 | `Emberfall/StoreService.swift` | StoreKit 2 hook for a "Supporter Pack" in-app purchase |
 | `Emberfall/Support.swift` | Save data (UserDefaults), physics body, input state |
 

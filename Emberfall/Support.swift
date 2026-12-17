@@ -36,6 +36,15 @@ final class SaveData {
     static let shared = SaveData()
     private let d = UserDefaults.standard
 
+    init() {
+        // v0.1 saves stored a single boss flag: that was the Warden, which now grants Dash.
+        if d.bool(forKey: "ef.boss") {
+            d.set(true, forKey: "ef.defeated.warden")
+            d.set(true, forKey: "ef.dash")
+            d.removeObject(forKey: "ef.boss")
+        }
+    }
+
     var hasSave: Bool {
         get { d.bool(forKey: "ef.hasSave") }
         set { d.set(newValue, forKey: "ef.hasSave") }
@@ -44,10 +53,19 @@ final class SaveData {
         get { d.bool(forKey: "ef.updraft") }
         set { d.set(newValue, forKey: "ef.updraft") }
     }
-    var bossDefeated: Bool {
-        get { d.bool(forKey: "ef.boss") }
-        set { d.set(newValue, forKey: "ef.boss") }
+    var hasDash: Bool {
+        get { d.bool(forKey: "ef.dash") }
+        set { d.set(newValue, forKey: "ef.dash") }
     }
+    var hasParry: Bool {
+        get { d.bool(forKey: "ef.parry") }
+        set { d.set(newValue, forKey: "ef.parry") }
+    }
+    func isDefeated(_ boss: String) -> Bool { d.bool(forKey: "ef.defeated." + boss) }
+    func setDefeated(_ boss: String) { d.set(true, forKey: "ef.defeated." + boss) }
+    func isDoorOpen(_ room: String) -> Bool { d.bool(forKey: "ef.door." + room) }
+    func setDoorOpen(_ room: String) { d.set(true, forKey: "ef.door." + room) }
+
     var saveRoom: String {
         get { d.string(forKey: "ef.room") ?? Rooms.start.room }
         set { d.set(newValue, forKey: "ef.room") }
@@ -65,21 +83,23 @@ final class SaveData {
         set { d.set(newValue, forKey: "ef.best") }
     }
 
+    /// Clears the run but keeps best time and purchases.
     func resetProgress() {
-        for k in ["ef.hasSave", "ef.updraft", "ef.boss", "ef.room", "ef.col", "ef.row"] {
+        let keep: Set<String> = ["ef.best", "ef.supporter"]
+        for k in d.dictionaryRepresentation().keys where k.hasPrefix("ef.") && !keep.contains(k) {
             d.removeObject(forKey: k)
         }
     }
 }
 
-/// Touch-button identifiers.
-enum Btn: Hashable { case left, right, jump, attack }
+/// Touch-button identifiers (movement is the joystick).
+enum Btn: Hashable { case jump, attack, dash, parry }
 
 struct InputState {
-    var left = false
-    var right = false
+    var moveX: CGFloat = 0
     var jumpHeld = false
-    var attackHeld = false
     var jumpPressed = false
     var attackPressed = false
+    var dashPressed = false
+    var parryPressed = false
 }
