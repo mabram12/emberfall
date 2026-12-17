@@ -45,6 +45,8 @@ const store = (() => {
   };
 })();
 
+const BOSS_KEYS = ["warden", "matron", "forgefather", "seer", "slagmaw", "tyrant"];
+
 const Save = {
   bool: (k) => store.get(k) === "true",
   setBool: (k, v) => store.set(k, v ? "true" : "false"),
@@ -66,10 +68,18 @@ const Save = {
   set saveCol(v) { store.set("ef.col", v); },
   get saveRow() { const v = store.get("ef.row"); return v == null ? START.row : +v; },
   set saveRow(v) { store.set("ef.row", v); },
+  get hasTriple() { return this.bool("ef.triple"); },
+  set hasTriple(v) { this.setBool("ef.triple", v); },
+  get maxHp() { const v = store.get("ef.maxhp"); return v == null ? 5 : +v; },
+  set maxHp(v) { store.set("ef.maxhp", v); },
+  /** Damage multiplier from the settings slider (0.5x to 10x). Kept across new journeys. */
+  get damage() { const v = +(store.get("ef.damage") ?? 1); return v > 0 ? v : 1; },
+  set damage(v) { store.set("ef.damage", v); },
   get bestTime() { return +(store.get("ef.best") ?? 0); },
   set bestTime(v) { store.set("ef.best", v); },
+  bossesDefeated() { return BOSS_KEYS.filter((k) => this.isDefeated(k)).length; },
   resetProgress() {
-    for (const k of store.keys()) if (k.startsWith("ef.") && k !== "ef.best") store.del(k);
+    for (const k of store.keys()) if (k.startsWith("ef.") && k !== "ef.best" && k !== "ef.damage") store.del(k);
   },
 };
 
@@ -247,8 +257,8 @@ class Enemy {
       this.look = dx < 0 ? -1 : 1;
     }
   }
-  hit(fromX) {
-    this.hp -= 1; this.stun = 0.25;
+  hit(fromX, dmg = 1) {
+    this.hp -= dmg; this.stun = 0.25;
     this.body.vx = (this.body.x < fromX ? -1 : 1) * 200;
     if (this.kind === "bat") this.body.vy = 80;
     this.flashT = 0;
@@ -299,7 +309,14 @@ class Projectile {
   draw() {
     ctx.save();
     ctx.translate(this.pos.x, this.pos.y);
-    if (this.kind === "fireball") {
+    if (this.friendly) {
+      const a = Math.atan2(this.vel.y, this.vel.x);
+      ctx.rotate(a);
+      ctx.beginPath(); ctx.ellipse(-8, 0, 12, 3.5, 0, 0, Math.PI * 2);
+      ctx.fillStyle = col(0xffd27a, 0.35); ctx.fill();
+      glowOrb(0, 0, this.radius, 0xfff0b0, 5);
+      circle(0, 0, this.radius, null, col(0xff9a4a), 1.5);
+    } else if (this.kind === "fireball") {
       const fill = this.reflected ? 0x9fe8ff : this.color;
       glowOrb(0, 0, this.radius, fill, 6);
       circle(0, 0, this.radius, null, this.reflected ? "#fff" : col(0xff4a1a), 2);
@@ -339,7 +356,7 @@ class BossBase {
     this.facing = -1; this.lastSwing = -1; this.awake = false; this.introT = 0;
     this.dying = false; this.deathT = 0; this.stagger = 0; this.flashT = 99; this.yScale = 1;
   }
-  get phase2() { return this.hp <= Math.floor(this.maxHp / 2); }
+  get phase2() { return this.hp <= this.maxHp / 2; }
   get vulnerable() { return this.awake && this.introT <= 0 && !this.dying; }
   get contactRect() { return inset(this.body.rect, 6, 4); }
   get core() { return this.body.center; }
@@ -403,12 +420,17 @@ class Warden extends BossBase {
         case "leaping":
           if (b.onGround && b.vy <= 0) {
             b.vx = 0; g.bossLanded(this); this.state = "idle"; this.t = this.phase2 ? 0.45 : 0.8;
+            if (this.phase2) {
+              // Fire geysers erupt under the player.
+              const px2 = g.player.body.x;
+              for (const off of [-56, 56]) g.addHazard({ kind: "column", x: clamp(px2 + off, 2 * T, g.roomW - 2 * T), w: 40, warn: 0.7, active: 0.4, color: 0xff7a2a });
+            }
           }
           break;
         case "volleyWindup":
           b.vx = 0; this.t -= dt;
           if (this.t <= 0) {
-            const spreads = this.hp <= Math.floor(this.maxHp / 4) ? [-0.4, -0.2, 0, 0.2, 0.4] : [-0.25, 0, 0.25];
+            const spreads = this.hp <= this.maxHp / 4 ? [-0.4, -0.2, 0, 0.2, 0.4] : [-0.25, 0, 0.25];
             g.fireSpread({ x: b.x + this.facing * 20, y: b.y + 50 }, spreads, 230);
             this.state = "idle"; this.t = this.phase2 ? 0.55 : 0.9;
           }
@@ -509,7 +531,11 @@ class Matron extends BossBase {
         this.t -= dt;
         if (this.t <= 0) {
           g.fireSpread({ x: b.x + this.facing * 16, y: b.y + 16 }, this.phase2 ? [-0.3, -0.1, 0.1, 0.3] : [-0.2, 0, 0.2], 210, 0xc08aff);
-          if (this.phase2) g.ashRain(4);
+          if (this.phase2) {
+            g.ashRain(4);
+            const c = b.center;
+            g.addRing({ x: c.x, y: c.y, speed: 210, maxR: 560, w: 10, color: 0xc08aff });
+          }
           this.state = "hover"; this.t = this.phase2 ? 1.0 : 1.5;
         }
         break;
@@ -544,7 +570,7 @@ class Forgefather extends BossBase {
   get core() { return { x: this.body.x, y: this.body.y + 48 }; }
   hit(dmg, reflected) {
     if (this.shield) {
-      if (reflected) { this.breakShield(); this.hp -= 1; this.flashT = 0; return true; }
+      if (reflected) { this.breakShield(); this.hp -= dmg / 3; this.flashT = 0; return true; }
       return false;
     }
     this.hp -= dmg; this.flashT = 0; return true;
@@ -607,7 +633,10 @@ class Forgefather extends BossBase {
           }
           break;
         case "slamming":
-          if (b.onGround && b.vy <= 0) { b.vx = 0; g.bossLanded(this); this.state = "idle"; this.t = 0.7; }
+          if (b.onGround && b.vy <= 0) {
+            b.vx = 0; g.bossLanded(this); this.state = "idle"; this.t = 0.7;
+            g.addRing({ x: b.x, y: b.y + 10, speed: 260, maxR: 620, w: 12, color: 0xffd27a });
+          }
           break;
       }
     }
@@ -655,6 +684,325 @@ class Forgefather extends BossBase {
   }
 }
 
+// ---------------------------------------------------------------- deeper bosses (web exclusive)
+
+/** The Ashen Seer: a floating caster. Teleports, calls up eruptions under you, fires novas. */
+class Seer extends BossBase {
+  constructor(x, y) {
+    super("THE ASHEN SEER", "seer", 44, 56, 30, x, y);
+    this.homeY = y; this.state = "hover"; this.t = 1.0; this.clock = 0; this.fade = 1; this.tx = x;
+  }
+  get contactRect() { return inset(this.body.rect, 6, 6); }
+  get vulnerable() { return this.awake && this.introT <= 0 && !this.dying && this.fade > 0.5; }
+  parried() { super.parried(); this.stagger = 1.2; this.state = "hover"; this.t = 1.4; }
+  update(dt, g) {
+    if (!this.awake || this.dying) return;
+    const b = this.body, pc = g.player.body.center;
+    this.clock += dt;
+    this.facing = pc.x < b.x ? -1 : 1;
+    this.stagger = Math.max(0, this.stagger - dt);
+    if (this.introT > 0) { this.introT -= dt; b.y = this.homeY + Math.sin(this.clock * 3) * 8; return; }
+    switch (this.state) {
+      case "hover":
+        b.x += (this.tx - b.x) * Math.min(1, dt * 1.5);
+        b.y += (this.homeY + Math.sin(this.clock * 2) * 12 - b.y) * Math.min(1, dt * 2);
+        this.t -= dt;
+        if (this.t <= 0 && this.stagger <= 0) this.chooseNext();
+        break;
+      case "vanish":
+        this.fade = Math.max(0, this.fade - dt / 0.3); this.t -= dt;
+        if (this.t <= 0) {
+          b.x = clamp(pc.x + (Math.random() < 0.5 ? -1 : 1) * rand(140, 240), 5 * T, g.roomW - 3 * T);
+          this.tx = b.x; this.state = "appear"; this.t = 0.3;
+        }
+        break;
+      case "appear":
+        this.fade = Math.min(1, this.fade + dt / 0.3); this.t -= dt;
+        if (this.t <= 0) { this.state = "hover"; this.t = this.phase2 ? 0.5 : 0.8; }
+        break;
+      case "erupt":
+        this.t -= dt;
+        if (this.t <= 0) {
+          const n = this.phase2 ? 5 : 3;
+          for (let i = 0; i < n; i++) {
+            const x = clamp(pc.x + (i - (n - 1) / 2) * 72 + rand(-14, 14), 2 * T, g.roomW - 2 * T);
+            g.addHazard({ kind: "circle", x, y: g.floorBelow(x, pc.y + T) + 14, r: 42, warn: 0.85, active: 0.35, color: 0xff7a2a });
+          }
+          this.state = "hover"; this.t = this.phase2 ? 1.0 : 1.4;
+        }
+        break;
+      case "nova":
+        this.t -= dt;
+        if (this.t <= 0) {
+          const n = this.phase2 ? 16 : 10, off = rand(0, 6.28), c = b.center;
+          for (let i = 0; i < n; i++) {
+            const a = off + (i * Math.PI * 2) / n;
+            g.projectiles.push(new Projectile("fireball", c, { x: Math.cos(a) * 170, y: Math.sin(a) * 170 }, 0xc08aff, 6));
+          }
+          if (this.phase2) g.addRing({ x: c.x, y: c.y, speed: 230, maxR: 560, w: 10, color: 0xc08aff });
+          this.state = "hover"; this.t = 1.2;
+        }
+        break;
+    }
+    b.x = clamp(b.x, 4 * T, g.roomW - 2 * T);
+    b.y = clamp(b.y, 70, g.roomH - 90);
+  }
+  chooseNext() {
+    const r = Math.random();
+    if (r < 0.3) { this.state = "vanish"; this.t = 0.35; }
+    else if (r < 0.68) { this.state = "erupt"; this.t = 0.5; }
+    else { this.state = "nova"; this.t = 0.6; }
+  }
+  drawVisual() {
+    ctx.globalAlpha *= this.fade;
+    const casting = this.state === "erupt" || this.state === "nova";
+    // orbiting embers
+    for (let i = 0; i < 3; i++) {
+      const a = now * 2 + (i * Math.PI * 2) / 3;
+      glowOrb(Math.cos(a) * 30, 30 + Math.sin(a) * 12, 3, 0xc08aff, 4);
+    }
+    poly([[-20, 0], [20, 0], [12, 40], [-12, 40]], col(0x2a2238), col(0x0c0814), 2);
+    poly([[-20, 0], [-8, 0], [-14, 18]], col(0x3c2f52));
+    poly([[20, 0], [8, 0], [14, 18]], col(0x3c2f52));
+    circle(0, 46, 12, col(0x3a2f4e), col(0x0c0814), 2);
+    ellipse(3, 45, 14, 10, col(0xd8c3a5));
+    glowOrb(0, 46, 2, 0xc08aff, 3);
+    glowOrb(6, 46, 2, 0xc08aff, 3);
+    // casting hands
+    const hand = casting ? 7 : 4;
+    glowOrb(-18, 26, hand, 0xff9a4a, casting ? 10 : 4);
+    glowOrb(18, 26, hand, 0xff9a4a, casting ? 10 : 4);
+  }
+}
+
+/** Slagmaw: a huge molten brute. Ground pounds send out rings; geysers and meteors cover the floor. */
+class Slagmaw extends BossBase {
+  constructor(x, y) {
+    super("SLAGMAW", "slagmaw", 84, 74, 40, x, y);
+    this.state = "idle"; this.t = 0.8;
+  }
+  parried() { super.parried(); this.state = "idle"; this.t = 1.0; }
+  update(dt, g) {
+    if (!this.awake || this.dying) return;
+    const b = this.body, px = g.player.body.x;
+    this.stagger = Math.max(0, this.stagger - dt);
+    if (this.introT > 0) { this.introT -= dt; this.facing = px < b.x ? -1 : 1; }
+    else {
+      switch (this.state) {
+        case "idle":
+          b.vx = 0; this.facing = px < b.x ? -1 : 1;
+          this.t -= dt; if (this.t <= 0) this.chooseNext();
+          break;
+        case "walk":
+          this.facing = px < b.x ? -1 : 1;
+          b.vx = this.facing * (this.phase2 ? 110 : 70);
+          this.t -= dt;
+          if (this.t <= 0 || Math.abs(px - b.x) < 40) { this.state = "idle"; this.t = 0.4; }
+          break;
+        case "poundWindup":
+          b.vx = 0; this.t -= dt;
+          if (this.t <= 0) {
+            this.state = "pounding"; b.vy = 700; b.onGround = false;
+            b.vx = clamp((px - b.x) / 1.0, -260, 260);
+          }
+          break;
+        case "pounding":
+          if (b.onGround && b.vy <= 0) {
+            b.vx = 0; g.bossLanded(this);
+            g.addRing({ x: b.x, y: b.y + 10, speed: 270, maxR: 640, w: 14, color: 0xff7a2a });
+            this.state = "idle"; this.t = this.phase2 ? 0.5 : 0.8;
+          }
+          break;
+        case "geyser":
+          b.vx = 0; this.t -= dt;
+          if (this.t <= 0) {
+            const waves = this.phase2 ? 2 : 1;
+            for (let w = 0; w < waves; w++) {
+              const n = 5, span = g.roomW - 7 * T, off = rand(0, span / n) + w * (span / n / 2);
+              for (let i = 0; i < n; i++) {
+                const x = 5 * T + ((off + (i * span) / n) % span);
+                g.addHazard({ kind: "column", x, w: 46, warn: 1.0 + w * 0.8, active: 0.5, color: 0xff5a1a });
+              }
+            }
+            this.state = "idle"; this.t = this.phase2 ? 1.2 : 1.6;
+          }
+          break;
+        case "meteor":
+          b.vx = 0; this.t -= dt;
+          if (this.t <= 0) {
+            const n = this.phase2 ? 8 : 6;
+            for (let i = 0; i < n; i++) {
+              const x = clamp(px + rand(-300, 300), 4 * T, g.roomW - 2 * T);
+              g.addHazard({ kind: "circle", meteor: true, x, y: g.floorBelow(x, g.roomH - 2 * T) + 12, r: 38, warn: 1.1 + i * 0.12, active: 0.3, color: 0xffa040 });
+            }
+            this.state = "idle"; this.t = 1.3;
+          }
+          break;
+        case "spit":
+          b.vx = 0; this.t -= dt;
+          if (this.t <= 0) {
+            g.fireSpread({ x: b.x + this.facing * 36, y: b.y + 56 }, this.phase2 ? [-0.35, -0.12, 0.12, 0.35] : [-0.2, 0, 0.2], 240, 0xff8a3a, 9);
+            this.state = "idle"; this.t = 0.8;
+          }
+          break;
+      }
+    }
+    b.vy = Math.max(b.vy - P.gravity * dt, -1000);
+    g.move(b, dt);
+    const s = this.state;
+    this.yScale = s === "poundWindup" || s === "geyser" || s === "meteor" ? 0.88 : s === "pounding" ? 1.08 : 1;
+  }
+  chooseNext() {
+    const r = Math.random();
+    if (r < 0.3) { this.state = "poundWindup"; this.t = this.phase2 ? 0.4 : 0.55; }
+    else if (r < 0.5) { this.state = "geyser"; this.t = 0.5; }
+    else if (r < (this.phase2 ? 0.72 : 0.62)) { this.state = "meteor"; this.t = 0.6; }
+    else if (r < 0.82) { this.state = "spit"; this.t = 0.45; }
+    else { this.state = "walk"; this.t = 1.4; }
+  }
+  drawVisual() {
+    for (const s of [-1, 1]) rrect(s * 24, 8, 26, 16, 5, col(0x2a1410));
+    ellipse(0, 40, 88, 66, col(0x4a2216), BOX_STROKE, 2);
+    // molten cracks
+    ctx.beginPath();
+    ctx.moveTo(-30, 30); ctx.lineTo(-14, 44); ctx.lineTo(-22, 58);
+    ctx.moveTo(26, 24); ctx.lineTo(12, 40); ctx.lineTo(28, 56);
+    ctx.moveTo(-4, 14); ctx.lineTo(4, 28);
+    ctx.strokeStyle = col(0xff6a1a, 0.35); ctx.lineWidth = 6; ctx.stroke();
+    ctx.strokeStyle = col(0xffa040); ctx.lineWidth = 2.5; ctx.stroke();
+    // maw
+    const open = this.state === "spit" || this.state === "poundWindup" ? 10 : 4;
+    rrect(22, 50, 30, 8 + open, 4, col(0x1a0804), BOX_STROKE, 2);
+    glowOrb(22, 50, 4 + open * 0.3, 0xff8a2a, 8);
+    glowOrb(10, 64, 3, 0xffe08a, 4);
+    glowOrb(30, 66, 3, 0xffe08a, 4);
+    // arms
+    for (const s of [-1, 1]) {
+      rrect(s * 46, 30, 16, 36, 6, col(0x3a1a10), BOX_STROKE, 2);
+      circle(s * 48, 12, 11, col(0x5a2a18), BOX_STROKE, 2);
+    }
+  }
+}
+
+/** The Ember Tyrant: final boss. Marching flame pillars, bullet spirals, inferno blasts and dive slams. */
+class Tyrant extends BossBase {
+  constructor(x, y) {
+    super("THE EMBER TYRANT", "tyrant", 56, 72, 50, x, y);
+    this.homeY = y; this.state = "hover"; this.t = 1.2; this.clock = 0; this.spin = 0; this.fireT = 0;
+    this.target = { x: 0, y: 0 };
+  }
+  get contactRect() { return inset(this.body.rect, 6, 6); }
+  parried() { super.parried(); this.stagger = 1.2; this.state = "recover"; this.t = 1.2; }
+  update(dt, g) {
+    if (!this.awake || this.dying) return;
+    const b = this.body, pc = g.player.body.center;
+    this.clock += dt;
+    if (this.state !== "dive") this.facing = pc.x < b.x ? -1 : 1;
+    if (this.introT > 0) { this.introT -= dt; b.y = this.homeY + Math.sin(this.clock * 3) * 10; return; }
+    switch (this.state) {
+      case "hover": {
+        const tx = pc.x + Math.sin(this.clock * 0.7) * 170;
+        b.x += (tx - b.x) * Math.min(1, dt * 1.0);
+        b.y += (this.homeY + Math.sin(this.clock * 2) * 12 - b.y) * Math.min(1, dt * 2);
+        this.t -= dt; if (this.t <= 0) this.chooseNext(g);
+        break;
+      }
+      case "pillars":
+        this.t -= dt;
+        if (this.t <= 0) {
+          const n = this.phase2 ? 11 : 8;
+          const dir = b.x < g.roomW / 2 ? 1 : -1;
+          const start = dir > 0 ? 5 * T : g.roomW - 2 * T, step = (g.roomW - 7 * T) / (n - 1);
+          for (let i = 0; i < n; i++) {
+            g.addHazard({ kind: "column", x: start + dir * i * step, w: 48, warn: 0.6 + i * 0.16, active: 0.35, color: 0xffb040 });
+          }
+          if (this.phase2) {
+            for (let i = 0; i < n; i += 2) g.addHazard({ kind: "column", x: start + dir * (n - 1 - i) * step, w: 40, warn: 2.4 + i * 0.12, active: 0.35, color: 0xff6a1a });
+          }
+          this.state = "hover"; this.t = this.phase2 ? 1.4 : 2.0;
+        }
+        break;
+      case "spiral":
+        this.t -= dt; this.fireT -= dt;
+        if (this.fireT <= 0) {
+          this.fireT = this.phase2 ? 0.075 : 0.1;
+          const arms = this.phase2 ? 3 : 2, c = b.center;
+          for (let k = 0; k < arms; k++) {
+            const a = this.spin + (k * Math.PI * 2) / arms;
+            g.projectiles.push(new Projectile("fireball", c, { x: Math.cos(a) * 170, y: Math.sin(a) * 170 }, 0xffb14a, 5));
+          }
+          this.spin += 0.33;
+        }
+        if (this.t <= 0) { this.state = "hover"; this.t = 1.0; }
+        break;
+      case "nova":
+        this.t -= dt;
+        if (this.t <= 0) {
+          const c = b.center;
+          g.addHazard({ kind: "circle", x: c.x, y: c.y, r: 150, warn: 1.0, active: 0.4, color: 0xff6a1a });
+          if (this.phase2) g.addRing({ x: c.x, y: c.y, speed: 240, maxR: 640, w: 12, color: 0xffd27a, delay: 1.0 });
+          this.state = "hover"; this.t = 1.8;
+        }
+        break;
+      case "diveWindup":
+        this.t -= dt; b.y += 50 * dt;
+        if (this.t <= 0) {
+          this.state = "dive";
+          this.target = { x: clamp(pc.x, 5 * T, g.roomW - 2 * T), y: g.floorBelow(pc.x, pc.y + T) };
+          this.facing = this.target.x < b.x ? -1 : 1;
+        }
+        break;
+      case "dive": {
+        const dx = this.target.x - b.x, dy = this.target.y - b.y;
+        const d = Math.max(1, hypot(dx, dy)), step = Math.min(d, (this.phase2 ? 720 : 600) * dt);
+        b.x += (dx / d) * step; b.y += (dy / d) * step;
+        if (d < 4) {
+          g.bossLanded(this);
+          g.addRing({ x: b.x, y: b.y + 10, speed: 280, maxR: 640, w: 12, color: 0xff7a2a });
+          this.state = "recover"; this.t = 0.9;
+        }
+        break;
+      }
+      case "recover":
+        if (this.stagger > 0) { this.stagger -= dt; b.y = Math.max(b.y - 60 * dt, g.floorBelow(b.x, b.y + T)); }
+        else {
+          b.y += (this.homeY - b.y) * Math.min(1, dt * 2.5);
+          this.t -= dt;
+          if (this.t <= 0) { this.state = "hover"; this.t = this.phase2 ? 0.7 : 1.1; }
+        }
+        break;
+    }
+    b.x = clamp(b.x, 5 * T, g.roomW - 2 * T);
+    b.y = clamp(b.y, 64, g.roomH - 100);
+    this.yScale = this.state === "diveWindup" || this.state === "nova" ? 0.88 : 1;
+  }
+  chooseNext() {
+    const r = Math.random();
+    if (r < 0.26) { this.state = "pillars"; this.t = 0.5; }
+    else if (r < 0.48) { this.state = "spiral"; this.t = this.phase2 ? 2.6 : 2.0; this.fireT = 0.3; }
+    else if (r < 0.68) { this.state = "nova"; this.t = 0.4; }
+    else { this.state = "diveWindup"; this.t = this.phase2 ? 0.4 : 0.6; }
+  }
+  drawVisual() {
+    const casting = this.state !== "hover" && this.state !== "recover";
+    // wings of flame
+    for (const s of [-1, 1]) {
+      const flap = 1 + 0.15 * Math.sin(now * 8);
+      ctx.save(); ctx.translate(s * 14, 44); ctx.scale(1, flap);
+      poly([[0, 0], [s * 50, 30], [s * 40, 10], [s * 56, -4], [s * 24, -14]], col(0xff6a1a, 0.55), col(0xffb040), 2);
+      ctx.restore();
+    }
+    poly([[-18, 0], [18, 0], [24, 50], [-24, 50]], col(0x3a1a0c), BOX_STROKE, 2);
+    rrect(0, 28, 34, 10, 3, col(0x6a3018));
+    glowOrb(0, 38, casting ? 10 : 7, 0xfff0b0, casting ? 14 : 8);
+    circle(0, 60, 13, col(0x4a2414), BOX_STROKE, 2);
+    // crown
+    poly([[-14, 68], [-10, 84], [-4, 72], [0, 88], [4, 72], [10, 84], [14, 68]], col(0xffb040), col(0x6a3018), 1.5);
+    glowOrb(5, 61, 2.5, 0xfff0b0, 4);
+    glowOrb(-3, 61, 2.5, 0xfff0b0, 4);
+  }
+}
+
 // ---------------------------------------------------------------- the game
 
 class Game {
@@ -667,9 +1015,11 @@ class Game {
     this.gateClosed = false; this.gateAlpha = 0.12;
     this.doors = []; this.cracks = new Map(); this.shrines = []; this.atShrine = false;
     this.plume = null; this.heals = []; this.pillars = []; this.solidRuns = []; this.lips = [];
-    this.spikes = []; this.gates = [];
+    this.spikes = []; this.gates = []; this.seals = [];
     this.enemies = []; this.projectiles = []; this.turrets = []; this.boss = null;
     this.particles = []; this.embers = []; this.fx = [];
+    this.hazards = []; this.rings = []; this.seals = []; this.sealClosed = false;
+    this.menuPaused = false;
     this.deadTimer = 0; this.shake = 0; this.hitStop = 0; this.emberTimer = 0;
     this.transitionLock = 0; this.runTime = 0;
     this.cam = { x: 0, y: 0 };
@@ -680,7 +1030,7 @@ class Game {
     this.overlay = null;
 
     // input
-    this.input = { moveX: 0, jumpHeld: false, jumpPressed: false, attackPressed: false, dashPressed: false, parryPressed: false };
+    this.input = { moveX: 0, jumpHeld: false, jumpPressed: false, attackPressed: false, dashPressed: false, parryPressed: false, shootPressed: false };
     this.keys = new Set();
     this.buttonTouches = new Map();
     this.stickTouch = null;
@@ -692,8 +1042,9 @@ class Game {
 
     this.insets = { l: 0, r: 0, t: 0, b: 0 };
     this.resize();
+    this.player.maxHp = Save.maxHp;
+    this.player.hp = this.player.maxHp;
     this.loadRoom(Save.saveRoom, Save.saveCol, Save.saveRow);
-    this.showTitle();
   }
 
   // ------------------------------------------------------------ layout
@@ -726,8 +1077,9 @@ class Game {
       attack: { x: halfW - margin - 98 - R, y: -halfH + 50, r: 32, glyph: "⚔\uFE0E" },
       dash: { x: halfW - margin - 30 - R, y: -halfH + 146, r: 27, glyph: "➤\uFE0E" },
       parry: { x: halfW - margin - 112 - R, y: -halfH + 128, r: 27, glyph: "◈" },
+      shoot: { x: halfW - margin - 176 - R, y: -halfH + 56, r: 27, glyph: "✦" },
     };
-    if (this.overlay) this.overlay.kind === "title" ? this.showTitle() : this.overlay.kind === "victory" ? this.showVictory(true) : 0;
+    this.pauseBtn = { x: halfW - 34 - R, y: halfH - 30, r: 18 };
   }
 
   // ------------------------------------------------------------ tiles & physics
@@ -740,6 +1092,7 @@ class Game {
     const t = this.tile(c, r);
     if (t === "#" || t === "X" || t === "R") return true;
     if (t === "G") return this.gateClosed;
+    if (t === "Q") return this.sealClosed;
     return false;
   }
   move(b, dt) {
@@ -784,7 +1137,7 @@ class Game {
     this.enemies = []; this.projectiles = []; this.turrets = []; this.boss = null;
     this.doors = []; this.cracks = new Map(); this.shrines = []; this.heals = [];
     this.plume = null; this.gateClosed = false; this.gateAlpha = 0.12; this.atShrine = false; this.bossHud = false;
-    this.particles = []; this.embers = []; this.fx = [];
+    this.particles = []; this.embers = []; this.fx = []; this.hazards = []; this.rings = [];
 
     const doorOpen = Save.isDoorOpen(id);
     const rows = def.map, h = rows.length, w = Math.max(...rows.map((s) => s.length));
@@ -796,7 +1149,7 @@ class Game {
       [...line].forEach((ch, c) => {
         const bx = (c + 0.5) * T, by = r * T;
         switch (ch) {
-          case "#": case "^": case "G": case "X":
+          case "#": case "^": case "G": case "X": case "Q":
             this.grid[r][c] = ch; break;
           case "R":
             if (!doorOpen) this.grid[r][c] = ch; break;
@@ -808,14 +1161,17 @@ class Game {
             this.shrines.push({ pos: { x: bx, y: by }, col: c, row: i }); break;
           case "W":
             if (!Save.hasUpdraft) this.plume = { x: bx, y: by + 12 }; break;
-          case "B": case "M": case "K": {
-            const b = ch === "M" ? new Matron(bx, by) : ch === "K" ? new Forgefather(bx, by) : new Warden(bx, by);
+          case "B": case "M": case "K": case "A": case "O": case "Y": {
+            const b = ch === "M" ? new Matron(bx, by) : ch === "K" ? new Forgefather(bx, by)
+              : ch === "A" ? new Seer(bx, by) : ch === "O" ? new Slagmaw(bx, by) : ch === "Y" ? new Tyrant(bx, by)
+              : new Warden(bx, by);
             if (!Save.isDefeated(b.key)) this.boss = b;
             break;
           }
         }
       });
     });
+    this.sealClosed = !!this.boss;
     this.buildLevelGeometry();
 
     const p = this.player;
@@ -846,6 +1202,7 @@ class Game {
           const t = this.grid[r][c];
           if (t === "^") this.spikes.push({ c, r });
           else if (t === "G") this.gates.push({ c, r });
+          else if (t === "Q") this.seals.push({ c, r });
           else if (t === "X") this.cracks.set(r * 1000 + c, { c, r });
           else if (t === "R") this.doors.push({ c, r, fade: 1 });
           c++;
@@ -862,24 +1219,46 @@ class Game {
 
   showTitle() {
     this.state = "title";
-    const hasSave = Save.hasSave;
-    const buttons = hasSave
-      ? [{ label: "Continue", y: -10, act: () => this.startGame(false) },
-         { label: "New Journey", y: -64, act: () => this.startGame(true) }]
-      : [{ label: "Begin", y: -20, act: () => this.startGame(true) }];
-    this.overlay = { kind: "title", buttons, focus: 0 };
+    this.menuPaused = false;
+    this.overlay = { kind: "home" };
     this.resetTouches();
+    this.ui?.home();
+  }
+
+  pause() {
+    if (this.state !== "playing" || this.overlay) return;
+    this.menuPaused = true;
+    this.overlay = { kind: "pause" };
+    this.resetTouches();
+    this.keys.clear();
+    this.ui?.pause();
+  }
+
+  resume() {
+    this.overlay = null;
+    this.menuPaused = false;
+    this.ui?.hide();
+  }
+
+  respawnAtShrine() {
+    this.resume();
+    this.player.hp = this.player.maxHp;
+    this.player.invuln = 0;
+    this.loadRoom(Save.saveRoom, Save.saveCol, Save.saveRow);
   }
 
   startGame(fresh) {
     if (fresh) { Save.resetProgress(); this.runTime = 0; }
     else this.runTime = +(store.get("ef.run") ?? 0);
     Save.hasSave = true;
+    this.player.maxHp = Save.maxHp;
     this.player.hp = this.player.maxHp;
     this.player.invuln = 0;
     this.player.hidden = false;
     this.loadRoom(Save.saveRoom, Save.saveCol, Save.saveRow);
     this.overlay = null;
+    this.menuPaused = false;
+    this.ui?.hide();
     this.state = "playing";
     if (fresh) this.showBanner("Find a way through the forge…", 2);
   }
@@ -887,14 +1266,9 @@ class Game {
   showVictory(relayout = false) {
     this.state = "victory";
     if (!relayout && (Save.bestTime === 0 || this.runTime < Save.bestTime)) Save.bestTime = this.runTime;
-    this.overlay = {
-      kind: "victory", focus: 0,
-      buttons: [
-        { label: "Keep exploring", y: -4, act: () => { this.overlay = null; this.state = "playing"; } },
-        { label: "Title screen", y: -56, act: () => this.showTitle() },
-      ],
-    };
+    this.overlay = { kind: "victory" };
     this.resetTouches();
+    this.ui?.victory(this.runTime, Save.bestTime);
   }
 
   // ------------------------------------------------------------ input
@@ -922,25 +1296,16 @@ class Game {
     else if (k === "attack") this.input.attackPressed = true;
     else if (k === "dash") this.input.dashPressed = true;
     else if (k === "parry") this.input.parryPressed = true;
-  }
-  overlayTap(p) {
-    if (!this.overlay) return false;
-    for (const b of this.overlay.buttons) {
-      if (Math.abs(p.x) <= 115 && Math.abs(p.y - b.y) <= 22) { b.act(); return true; }
-    }
-    return true;
+    else if (k === "shoot") this.input.shootPressed = true;
   }
   touchStart(e) {
     e.preventDefault();
     this.usingTouch = true;
     unlockAudio();
-    if (this.overlay) {
-      const t = e.changedTouches[0];
-      this.overlayTap(this.hudPoint(t.clientX, t.clientY));
-      return;
-    }
+    if (this.overlay) return;
     for (const t of e.changedTouches) {
       const p = this.hudPoint(t.clientX, t.clientY);
+      if (hypot(p.x - this.pauseBtn.x, p.y - this.pauseBtn.y) < 32) { this.pause(); return; }
       if (p.x < 0) {
         if (this.stickTouch !== null) continue;
         this.stickTouch = t.identifier;
@@ -999,30 +1364,29 @@ class Game {
   keyDown(e) {
     const k = e.code;
     const handled = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space", "KeyA", "KeyD", "KeyW", "KeyZ", "KeyX", "KeyJ", "KeyC", "KeyK", "KeyV", "KeyL", "ShiftLeft", "ShiftRight", "Enter"].includes(k);
-    if (handled) e.preventDefault();
+    if (handled && !this.overlay) e.preventDefault();
     unlockAudio();
     if (e.repeat) return;
     this.usingTouch = false;
     if (this.overlay) {
-      const o = this.overlay;
-      if (k === "ArrowUp" || k === "KeyW") o.focus = (o.focus + o.buttons.length - 1) % o.buttons.length;
-      else if (k === "ArrowDown" || k === "KeyS") o.focus = (o.focus + 1) % o.buttons.length;
-      else if (k === "Enter" || k === "Space") o.buttons[o.focus].act();
+      if ((k === "Escape" || k === "KeyP") && this.overlay.kind === "pause") this.resume();
       return;
     }
+    if (k === "Escape" || k === "KeyP") { this.pause(); return; }
     this.keys.add(k);
     if (k === "Space" || k === "ArrowUp" || k === "KeyW" || k === "KeyZ") this.input.jumpPressed = true;
     if (k === "KeyX" || k === "KeyJ") this.input.attackPressed = true;
     if (k === "KeyC" || k === "KeyK" || k === "ShiftLeft" || k === "ShiftRight") this.input.dashPressed = true;
     if (k === "KeyV" || k === "KeyL") this.input.parryPressed = true;
+    if (k === "KeyF" || k === "KeyI") this.input.shootPressed = true;
   }
   keyUp(e) { this.keys.delete(e.code); }
   pointerDown(e) {
     if (e.pointerType === "touch") return; // handled by touch events
-    if (this.overlay) {
-      const r = this.canvas.getBoundingClientRect();
-      this.overlayTap(this.hudPoint(e.clientX - r.left, e.clientY - r.top));
-    }
+    if (this.overlay) return;
+    const r = this.canvas.getBoundingClientRect();
+    const p = this.hudPoint(e.clientX - r.left, e.clientY - r.top);
+    if (hypot(p.x - this.pauseBtn.x, p.y - this.pauseBtn.y) < 32) this.pause();
   }
   pollKeys() {
     if (this.stickTouch !== null || this.usingTouch) {
@@ -1038,6 +1402,7 @@ class Game {
   // ------------------------------------------------------------ loop
 
   update(rawDt) {
+    if (this.menuPaused) { this.input.jumpPressed = this.input.attackPressed = this.input.dashPressed = this.input.parryPressed = this.input.shootPressed = false; return; }
     let dt = Math.min(rawDt, 1 / 30);
     let d = dt;
     if (this.hitStop > 0) { this.hitStop -= d; d *= 0.08; }
@@ -1059,7 +1424,7 @@ class Game {
     this.updateCamera(dt);
     this.spawnEmbers(dt);
     this.tickEffects(dt);
-    this.input.jumpPressed = this.input.attackPressed = this.input.dashPressed = this.input.parryPressed = false;
+    this.input.jumpPressed = this.input.attackPressed = this.input.dashPressed = this.input.parryPressed = this.input.shootPressed = false;
     if (Math.floor(this.runTime) % 5 === 0 && this.state === "playing") store.set("ef.run", this.runTime.toFixed(1));
   }
 
@@ -1117,7 +1482,7 @@ class Game {
       e.update(dt, this);
       if (p.attackTimer > 0 && e.lastSwing !== p.swingId && rectsIntersect(e.body.rect, p.attackRect)) {
         e.lastSwing = p.swingId;
-        e.hit(p.body.x);
+        e.hit(p.body.x, Save.damage);
         haptic(0.5);
         if (e.hp <= 0) this.killEnemy(e);
       } else if (rectsIntersect(inset(e.body.rect, 3, 3), p.body.rect)) {
@@ -1148,7 +1513,7 @@ class Game {
       if (b.vulnerable) {
         if (p.attackTimer > 0 && b.lastSwing !== p.swingId && rectsIntersect(inset(b.contactRect, -6, -6), p.attackRect)) {
           b.lastSwing = p.swingId;
-          if (b.hit(1, false)) {
+          if (b.hit(Save.damage, false)) {
             haptic(0.6);
             this.burst(b.core, 0xff8a3a, 6);
           } else {
@@ -1164,6 +1529,7 @@ class Game {
     }
 
     this.updateProjectiles(dt);
+    this.updateHazards(dt);
     this.checkExits();
   }
 
@@ -1173,6 +1539,26 @@ class Game {
       pr.life -= dt;
       pr.pos.x += pr.vel.x * dt; pr.pos.y += pr.vel.y * dt;
       const c = Math.floor(pr.pos.x / T), r = Math.floor(pr.pos.y / T);
+      if (pr.friendly) {
+        if (this.isSolid(c, r) || pr.life <= 0) { pr.dead = true; this.burst(pr.pos, 0xffd27a, 4); continue; }
+        const dmg = 0.5 * Save.damage;
+        for (const e of this.enemies) {
+          if (!e.dead && rectContains(inset(e.body.rect, -4, -4), pr.pos)) {
+            pr.dead = true; e.hit(pr.pos.x - Math.sign(pr.vel.x), dmg);
+            this.burst(pr.pos, 0xffd27a, 6);
+            if (e.hp <= 0) this.killEnemy(e);
+            break;
+          }
+        }
+        const b = this.boss;
+        if (!pr.dead && b && b.vulnerable && rectContains(inset(b.contactRect, -4, -4), pr.pos)) {
+          pr.dead = true;
+          if (b.hit(dmg, false)) this.burst(pr.pos, 0xffd27a, 6);
+          else this.burst(pr.pos, 0x9fe8ff, 6);
+          if (b.hp <= 0) this.defeatBoss(b);
+        }
+        continue;
+      }
       if (pr.kind === "fireball") {
         if (this.isSolid(c, r)) {
           pr.dead = true;
@@ -1189,7 +1575,7 @@ class Game {
         const b = this.boss;
         if (b && b.vulnerable && rectContains(inset(b.contactRect, -6, -6), pr.pos)) {
           pr.dead = true;
-          b.hit(3, true);
+          b.hit(3 * Save.damage, true);
           this.shake = 0.25;
           this.burst(pr.pos, 0x9fe8ff, 14);
           if (b.hp <= 0) this.defeatBoss(b);
@@ -1267,6 +1653,12 @@ class Game {
 
     if (inp.attackPressed && p.attackCooldown <= 0) {
       p.attackCooldown = 0.3; p.attackTimer = 0.14; p.swingId += 1; p.slashT = 0;
+    }
+
+    p.shootCooldown = (p.shootCooldown ?? 0) - dt;
+    if (inp.shootPressed && p.shootCooldown <= 0) {
+      p.shootCooldown = 0.38;
+      this.fireBolt();
     }
 
     if (this.touchingSpikes(inset(b.rect, 2, 0))) {
@@ -1443,6 +1835,7 @@ class Game {
     b.body.vx = 0;
     this.bossHud = false;
     this.projectiles = [];
+    this.hazards = []; this.rings = [];
     this.shake = 1.2;
     haptic(1);
     b.deathCenter = b.body.center;
@@ -1463,8 +1856,17 @@ class Game {
     Save.setDefeated(b.key);
     this.boss = null;
     this.gateClosed = false;
+    this.sealClosed = false;
     this.player.hp = this.player.maxHp;
-    if (b.key === "warden") {
+    if (b.key === "forgefather") {
+      Save.hasTriple = true;
+      this.showBanner("Forge Heart absorbed: Ember Bolt (✦) now fires three shots. The seal to the east breaks!", 4);
+    } else if (b.key === "seer" || b.key === "slagmaw") {
+      Save.maxHp = Save.maxHp + 1;
+      this.player.maxHp = Save.maxHp;
+      this.player.hp = this.player.maxHp;
+      this.showBanner("Ember Vessel absorbed: +1 heart. The seal ahead breaks!", 3.5);
+    } else if (b.key === "warden") {
       Save.hasDash = true;
       this.showBanner("Cinder Heart absorbed: DASH (➤) unlocked. Dash through cracked walls!", 4);
     } else if (b.key === "matron") {
@@ -1473,6 +1875,119 @@ class Game {
     } else {
       store.set("ef.run", this.runTime.toFixed(1));
       this.showVictory();
+    }
+  }
+
+  // ------------------------------------------------------------ ranged attack & area attacks
+
+  fireBolt() {
+    const p = this.player, b = p.body;
+    const origin = { x: b.x + p.facing * 14, y: b.y + 16 };
+    // Gentle auto-aim at the nearest target in front (within 60 degrees).
+    let aim = p.facing > 0 ? 0 : Math.PI, best = 520;
+    const targets = this.enemies.filter((e) => !e.dead).map((e) => e.body.center);
+    if (this.boss && this.boss.vulnerable) targets.push(this.boss.core);
+    for (const t of targets) {
+      const dx = t.x - origin.x, dy = t.y - origin.y, d = hypot(dx, dy);
+      if (d < best && dx * p.facing > 0 && Math.abs(dy) < Math.abs(dx) * 1.73) { best = d; aim = Math.atan2(dy, dx); }
+    }
+    const spreads = Save.hasTriple ? [-0.14, 0, 0.14] : [0];
+    for (const s of spreads) {
+      const pr = new Projectile("fireball", origin, { x: Math.cos(aim + s) * 540, y: Math.sin(aim + s) * 540 }, 0xffd27a, 4.5);
+      pr.friendly = true; pr.life = 1.1;
+      this.projectiles.push(pr);
+    }
+    p.slashT = 0.1; // small recoil flash
+    haptic(0.3);
+  }
+
+  floorBelow(x, y) {
+    const c = Math.floor(x / T);
+    for (let r = Math.floor(y / T); r >= 0; r--) if (this.isSolid(c, r)) return (r + 1) * T;
+    return 0;
+  }
+
+  /** A telegraphed area attack. kind "circle" {x,y,r} or "column" {x,w}. */
+  addHazard(h) { this.hazards.push({ t: 0, ...h }); }
+  /** An expanding ring of fire. Jump through it, dash through it, or parry it. */
+  addRing(r) { this.rings.push({ r: 0, delay: 0, ...r }); }
+
+  updateHazards(dt) {
+    const p = this.player, pr = p.body.rect, pc = p.body.center;
+    for (const h of this.hazards) {
+      const was = h.t;
+      h.t += dt;
+      const live = h.t >= h.warn && h.t < h.warn + h.active;
+      if (was < h.warn && h.t >= h.warn) {
+        this.shake = Math.max(this.shake, 0.15);
+        if (h.kind === "circle") this.burst({ x: h.x, y: h.y }, h.color, 10);
+      }
+      if (!live || this.state !== "playing") continue;
+      const hit = h.kind === "circle"
+        ? hypot(pc.x - h.x, pc.y - h.y) < h.r + 8
+        : pr.x < h.x + h.w / 2 && pr.x + pr.w > h.x - h.w / 2;
+      if (hit) this.hurtPlayer(h.x);
+    }
+    this.hazards = this.hazards.filter((h) => h.t < h.warn + h.active + 0.25);
+    for (const r of this.rings) {
+      if (r.delay > 0) { r.delay -= dt; continue; }
+      r.r += r.speed * dt;
+      if (r.hit || this.state !== "playing") continue;
+      const d = hypot(pc.x - r.x, pc.y - r.y);
+      if (Math.abs(d - r.r) < r.w / 2 + 9) {
+        if (this.tryParry()) r.hit = true;
+        else if (!p.isDashing && p.invuln <= 0) { r.hit = true; this.hurtPlayer(r.x); }
+      }
+    }
+    this.rings = this.rings.filter((r) => r.r < r.maxR);
+  }
+
+  drawHazards() {
+    const c = ctx;
+    for (const h of this.hazards) {
+      const warn = h.t < h.warn;
+      const k = warn ? h.t / h.warn : (h.t - h.warn) / h.active;
+      if (h.kind === "circle") {
+        if (warn) {
+          c.globalAlpha = 0.5 + 0.3 * Math.sin(now * 20);
+          circle(h.x, h.y, h.r, col(h.color, 0.14), col(h.color, 0.8), 2);
+          circle(h.x, h.y, h.r * k, col(h.color, 0.25));
+          if (h.meteor) {
+            const top = this.roomH, y = top - (top - h.y) * k;
+            c.globalAlpha = 1;
+            glowOrb(h.x + (1 - k) * 60, y, 10, 0xffa040, 10);
+            circle(h.x + (1 - k) * 60, y, 10, col(0x5a2a18), null);
+          }
+        } else {
+          c.globalAlpha = (h.t < h.warn + h.active ? 1 - 0.5 * k : 0.3) * (h.r > 80 ? 0.6 : 1);
+          glowOrb(h.x, h.y, h.r, h.color, 16);
+          circle(h.x, h.y, h.r * 0.6, col(0xfff0b0, 0.6));
+        }
+      } else {
+        const fy = this.floorBelow(h.x, this.roomH - T);
+        const top = this.roomH;
+        if (warn) {
+          c.globalAlpha = 0.35 + 0.25 * Math.sin(now * 20);
+          c.fillStyle = col(h.color, 0.18); c.fillRect(h.x - h.w / 2, fy, h.w, top - fy);
+          c.fillStyle = col(h.color, 0.9); c.fillRect(h.x - h.w / 2, fy, h.w, 4);
+          c.fillRect(h.x - h.w / 2 * k, fy, h.w * k, 8);
+        } else {
+          c.globalAlpha = h.t < h.warn + h.active ? 1 - 0.4 * k : 0.25;
+          const g = c.createLinearGradient(h.x - h.w / 2, 0, h.x + h.w / 2, 0);
+          g.addColorStop(0, col(h.color, 0.1)); g.addColorStop(0.5, col(0xfff0b0, 0.95)); g.addColorStop(1, col(h.color, 0.1));
+          c.fillStyle = g; c.fillRect(h.x - h.w / 2 - 6, fy, h.w + 12, top - fy);
+        }
+      }
+      c.globalAlpha = 1;
+    }
+    for (const r of this.rings) {
+      if (r.delay > 0 || r.r <= 0) continue;
+      c.globalAlpha = Math.max(0.2, 1 - r.r / r.maxR);
+      c.beginPath(); c.arc(r.x, r.y, r.r, 0, Math.PI * 2);
+      c.strokeStyle = col(r.color, 0.3); c.lineWidth = r.w + 10; c.stroke();
+      c.strokeStyle = col(r.color, 0.95); c.lineWidth = r.w; c.stroke();
+      c.strokeStyle = col(0xfff0b0, 0.9); c.lineWidth = 2; c.stroke();
+      c.globalAlpha = 1;
     }
   }
 
@@ -1605,6 +2120,14 @@ class Game {
       c.fillStyle = col(0xff6a1a, 0.25); c.fillRect(x - T / 2, y - T / 2, T, T);
     }
     c.globalAlpha = 1;
+    // boss seals
+    if (this.sealClosed) {
+      for (const q of this.seals) {
+        const x = (q.c + 0.5) * T, y = (q.r + 0.5) * T;
+        c.fillStyle = col(0x2a140c); c.fillRect(x - T / 2, y - T / 2, T, T);
+        poly([[x, y + 11], [x + 7, y], [x, y - 11], [x - 7, y]], null, col(0xff9a4a, pulse(1.2, 1, 0.4)), 2);
+      }
+    }
     // shrines
     for (const sh of this.shrines) {
       const { x, y } = sh.pos;
@@ -1629,6 +2152,7 @@ class Game {
     for (const h of this.heals) glowOrb(h.x, h.y, 5 * hs, 0xffd27a, 5);
     for (const e of this.enemies) e.draw(dt);
     if (this.boss) this.boss.draw(dt);
+    this.drawHazards();
     for (const p of this.projectiles) p.draw();
     for (const f of this.fx) {
       const k = f.t / f.dur;
@@ -1680,6 +2204,15 @@ class Game {
       if (full) { c.shadowColor = col(0xff7a3a); c.shadowBlur = 6 * this.dpr; }
       rrect(0, 0, 14, 14, 2, full ? col(0xff7a3a) : "rgba(0,0,0,0.4)", full ? col(0xffd27a) : "rgba(255,255,255,0.3)", 2);
       c.restore();
+    }
+
+    if (Save.damage !== 1) this.hudText(`DMG ×${Save.damage}`, -halfW + 70 + L, halfH - 58, 12, col(0xffc08a, 0.85), 700);
+    if (!this.overlay) {
+      const pb = this.pauseBtn;
+      circle(pb.x, Y(pb.y), pb.r, "rgba(255,255,255,0.1)", "rgba(255,255,255,0.35)", 2);
+      c.fillStyle = "rgba(255,255,255,0.8)";
+      c.fillRect(pb.x - 6, Y(pb.y) - 7, 4, 14);
+      c.fillRect(pb.x + 2, Y(pb.y) - 7, 4, 14);
     }
 
     // room name
@@ -1741,34 +2274,11 @@ class Game {
   }
 
   renderOverlay() {
-    const c = ctx, halfW = this.viewW / 2, halfH = this.viewH / 2, o = this.overlay;
-    c.fillStyle = col(0x07040a, o.kind === "title" ? 0.78 : 0.8);
+    const c = ctx, halfW = this.viewW / 2, halfH = this.viewH / 2;
+    c.fillStyle = col(0x07040a, this.overlay.kind === "pause" ? 0.55 : 0.7);
     c.fillRect(-halfW - 2, -halfH - 2, this.viewW + 4, this.viewH + 4);
-    if (o.kind === "title") {
-      this.hudText("EMBERFALL", 0, 70, 56, col(0xff9a4a), 800);
-      this.hudText("Descend the Sunken Forge. Rekindle the last ember.", 0, 40, 16, col(0xe8cdb0), 500, "italic");
-      const help = this.usingTouchUI()
-        ? "Left thumb: joystick   ⤒ jump   ⚔\uFE0E strike   ➤\uFE0E dash   ◈ parry"
-        : "Arrows/A-D move   Space jump   X strike   C dash   V parry   Enter select";
-      this.hudText(help, 0, -halfH + 24, 14, "rgba(255,255,255,0.6)", 400);
-      if (isIOS() && !isStandalone()) {
-        this.hudText("Tip: tap Share, then Add to Home Screen, to play full screen.", 0, -halfH + 46, 12, col(0xffc08a, 0.8), 500, "italic");
-      }
-    } else {
-      const best = Save.bestTime;
-      this.hudText("THE FORGE IS REKINDLED", 0, 92, 36, col(0xffb35c), 800);
-      this.hudText(`All three guardians have fallen.  Time ${fmt(this.runTime)}  ·  Best ${fmt(best)}`, 0, 62, 15, col(0xeed8c0), 500);
-      this.hudText("Deeper halls are still sealed… more of Emberfall is coming.", 0, 38, 14, "rgba(255,255,255,0.65)", 400, "italic");
-    }
-    o.buttons.forEach((b, i) => {
-      const focused = !this.usingTouchUI() && i === o.focus;
-      rrect(0, -b.y, 230, 44, 10, col(0x3a2030, 0.9), focused ? col(0xffe2c0) : col(0xff9a4a), focused ? 3 : 2);
-      c.font = `700 18px ${FONT}`;
-      c.fillStyle = col(0xffe2c0);
-      c.textAlign = "center"; c.textBaseline = "middle";
-      c.fillText(b.label, 0, -b.y + 1);
-    });
   }
+
 }
 
 function fmt(t) {
@@ -1783,12 +2293,170 @@ function isStandalone() {
 }
 function unlockAudio() { /* no audio yet; hook kept for future sound */ }
 
+// ---------------------------------------------------------------- menus (home page, pause, settings)
+
+class UI {
+  constructor(game) {
+    this.g = game;
+    this.el = document.getElementById("menu");
+    this.el.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-act]");
+      if (b) this.act(b.dataset.act, b);
+    });
+    this.el.addEventListener("input", (e) => {
+      if (e.target.id === "dmg") this.setDamage(+e.target.value);
+    });
+    this.screen = null;
+    this.back = null;
+  }
+  show(html, screen) {
+    this.screen = screen;
+    this.el.innerHTML = html;
+    this.el.hidden = false;
+    this.el.scrollTop = 0;
+    const first = this.el.querySelector("button");
+    if (first && !this.g.usingTouchUI()) first.focus({ preventScroll: true });
+  }
+  hide() { this.el.hidden = true; this.el.innerHTML = ""; this.screen = null; }
+
+  home() {
+    const has = Save.hasSave;
+    const n = Save.bossesDefeated(), best = Save.bestTime;
+    const stats = [`Bosses felled <b>${n}/6</b>`];
+    if (best > 0) stats.push(`Best clear <b>${fmt(best)}</b>`);
+    if (Save.damage !== 1) stats.push(`Damage <b>×${Save.damage}</b>`);
+    const tip = isIOS() && !isStandalone()
+      ? `<p class="tip">Tip: tap Share, then <b>Add to Home Screen</b>, to play full screen.</p>` : "";
+    this.show(`
+      <div class="home">
+        <div class="brand">
+          <div class="flame"></div>
+          <h1>EMBERFALL</h1>
+          <p class="sub">Descend the Sunken Forge. Rekindle the last ember.</p>
+          <p class="stats">${stats.join(" · ")}</p>
+          ${tip}
+        </div>
+        <div class="actions">
+          ${has ? `<button class="primary" data-act="continue">Continue</button>` : ""}
+          <button class="${has ? "" : "primary"}" data-act="new">${has ? "New Journey" : "Begin"}</button>
+          <div class="row">
+            <button data-act="controls">Controls</button>
+            <button data-act="settings">Settings</button>
+          </div>
+        </div>
+      </div>`, "home");
+    this.back = () => this.home();
+  }
+
+  pause() {
+    this.show(`
+      <div class="panel cols">
+        <div class="col">
+          <h2>Paused</h2>
+          <p class="sub">${this.g.room.name}</p>
+          ${this.damageControl()}
+        </div>
+        <div class="col">
+          <button class="primary" data-act="resume">Resume</button>
+          <button data-act="controls">Controls</button>
+          <button data-act="respawn">Back to shrine</button>
+          <button data-act="quit">Home page</button>
+        </div>
+      </div>`, "pause");
+    this.back = () => this.pause();
+  }
+
+  victory(time, best) {
+    this.show(`
+      <div class="panel">
+        <h2>THE FORGE IS REKINDLED</h2>
+        <p class="sub">The Ember Tyrant has fallen and all six guardians are at rest.</p>
+        <p class="stats">Time <b>${fmt(time)}</b> · Best <b>${fmt(best)}</b></p>
+        <button class="primary" data-act="explore">Keep exploring</button>
+        <button data-act="quit">Home page</button>
+      </div>`, "victory");
+    this.back = () => this.victory(time, best);
+  }
+
+  settings() {
+    this.show(`
+      <div class="panel">
+        <h2>Settings</h2>
+        ${this.damageControl()}
+        <button class="primary" data-act="back">Done</button>
+      </div>`, "settings");
+  }
+
+  controls() {
+    this.show(`
+      <div class="panel wide">
+        <h2>Controls</h2>
+        <table>
+          <tr><th></th><th>Touch</th><th>Keyboard</th></tr>
+          <tr><td>Move</td><td>Left thumb (joystick)</td><td>Arrows / A D</td></tr>
+          <tr><td>Jump</td><td>⤒ (tap again in mid-air)</td><td>Space / W / Z</td></tr>
+          <tr><td>Strike</td><td>⚔&#xFE0E;</td><td>X / J</td></tr>
+          <tr><td>Ember Bolt</td><td>✦ (aims at nearby foes)</td><td>F / I</td></tr>
+          <tr><td>Dash</td><td>➤&#xFE0E; (after boss 1)</td><td>C / Shift</td></tr>
+          <tr><td>Parry</td><td>◈ (after boss 2)</td><td>V / L</td></tr>
+          <tr><td>Pause</td><td>❚❚ top right</td><td>Esc / P</td></tr>
+        </table>
+        <p class="sub">Glowing circles and pillars on the floor are about to erupt: get clear, or dash through. Jump over expanding fire rings, or parry them.</p>
+        <button class="primary" data-act="back">Back</button>
+      </div>`, "controls");
+  }
+
+  damageControl() {
+    const v = Save.damage;
+    return `
+      <div class="slider">
+        <label for="dmg">Your damage <output id="dmgv">×${v}</output></label>
+        <input id="dmg" type="range" min="0.5" max="10" step="0.5" value="${v}">
+        <div class="ticks"><span>×0.5</span><button class="mini" data-act="dmg1">Reset to ×1</button><span>×10</span></div>
+      </div>`;
+  }
+  setDamage(v) {
+    Save.damage = v;
+    const o = this.el.querySelector("#dmgv");
+    if (o) o.textContent = `×${v}`;
+    const r = this.el.querySelector("#dmg");
+    if (r && +r.value !== v) r.value = v;
+  }
+
+  act(a, btn) {
+    const g = this.g;
+    switch (a) {
+      case "continue": g.startGame(false); break;
+      case "new":
+        if (Save.hasSave && btn.dataset.armed !== "1") {
+          btn.dataset.armed = "1";
+          btn.textContent = "Tap again to erase progress";
+          btn.classList.add("danger");
+          setTimeout(() => { if (btn.isConnected) { btn.dataset.armed = ""; btn.textContent = "New Journey"; btn.classList.remove("danger"); } }, 3000);
+          return;
+        }
+        g.startGame(true);
+        break;
+      case "controls": this.controls(); break;
+      case "settings": this.settings(); break;
+      case "back": this.back?.(); break;
+      case "resume": g.resume(); break;
+      case "respawn": g.respawnAtShrine(); break;
+      case "quit": g.showTitle(); break;
+      case "explore": g.overlay = null; g.state = "playing"; this.hide(); break;
+      case "dmg1": this.setDamage(1); break;
+    }
+  }
+}
+
 // ---------------------------------------------------------------- boot
 
 function boot() {
   const canvas = document.getElementById("game");
   ctx = canvas.getContext("2d");
   const game = new Game(canvas);
+  game.ui = new UI(game);
+  game.showTitle();
   window.__emberfall = game; // handy for debugging
 
   canvas.addEventListener("touchstart", (e) => game.touchStart(e), { passive: false });
@@ -1821,7 +2489,10 @@ function boot() {
     game.render(game.paused ? 0 : Math.min(dt, 1 / 30));
     requestAnimationFrame(frame);
   }
-  document.addEventListener("visibilitychange", () => { last = performance.now(); game.keys.clear(); game.resetTouches(); });
+  document.addEventListener("visibilitychange", () => {
+    last = performance.now(); game.keys.clear(); game.resetTouches();
+    if (document.hidden) game.pause();
+  });
   requestAnimationFrame(frame);
 }
 
