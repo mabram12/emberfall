@@ -10,6 +10,10 @@ You are a lantern-bearer in the Sunken Forge. Explore nine linked rooms, earn ne
 | Dash ➤ | Defeat the Molten Warden | A fast burst with i-frames. Shatters cracked walls. One dash in the air per jump. |
 | Parry ◈ | Defeat the Gloomwing Matron | A short guard window. It reflects fireballs back at their source and staggers enemies and bosses. |
 
+## Play in the browser
+
+The `docs/` folder holds a web version of the whole game (same rooms, bosses and abilities, with the same touch controls). It runs in Safari on an iPhone from a GitHub Pages link with nothing to install. See [docs/README.md](docs/README.md).
+
 ## Install on your iPhone (Sideloadly)
 
 1. Open this repo on GitHub and go to **Releases**. Download `Emberfall.ipa` from the newest `Emberfall build N`.
