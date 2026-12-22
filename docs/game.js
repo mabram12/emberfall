@@ -1,6 +1,7 @@
 // Emberfall for the web. A port of the SpriteKit game to an HTML5 canvas.
 // World coordinates are y-up (like SpriteKit); the renderer flips them.
 import { ROOMS, ROOM_LIST, START } from "./rooms.js";
+import { ON_PS4, Pad, Menu, codeOf } from "./pad.js";
 
 const T = 32;
 const VIEW_H = 416;
@@ -459,7 +460,7 @@ class Warden extends BossBase {
       poly([[s * 10, 72], [s * 22, 90], [s * 16, 70]], col(0x1e1414), col(0xff7a2a), 2);
     }
     rrect(0, 66, 34, 22, 6, col(0x4a3530), BOX_STROKE, 2);
-    ctx.save(); ctx.shadowColor = col(0xffd27a); ctx.shadowBlur = 8;
+    ctx.save(); ctx.shadowColor = col(0xffd27a); ctx.shadowBlur = ON_PS4 ? 0 : 8;
     rrect(5, 67, 22, 4, 2, col(0xffd27a));
     ctx.restore();
     ctx.beginPath();
@@ -659,7 +660,7 @@ class Forgefather extends BossBase {
     rrect(0, 42, 62, 56, 10, col(0x2e2a30), BOX_STROKE, 2);
     rrect(0, 30, 44, 10, 3, col(0x5a4a3a));
     poly([[-24, 70], [30, 70], [22, 86], [-18, 86]], col(0x45404a), BOX_STROKE, 2);
-    ctx.save(); ctx.shadowColor = col(0xffe08a); ctx.shadowBlur = 8;
+    ctx.save(); ctx.shadowColor = col(0xffe08a); ctx.shadowBlur = ON_PS4 ? 0 : 8;
     rrect(6, 78, 26, 5, 2, col(0xffe08a));
     ctx.restore();
     for (let i = 0; i < 3; i++) {
@@ -1039,6 +1040,9 @@ class Game {
     this.stickReturning = false;
     this.stickRadius = 46;
     this.usingTouch = false;
+    this.usingPad = false;
+    this.cursor = null; // PS4 browser only: where its pointer is, in HUD coordinates
+    this.quality = 1; // PS4 browser only: drops when frames are slow
 
     this.insets = { l: 0, r: 0, t: 0, b: 0 };
     this.resize();
@@ -1050,8 +1054,8 @@ class Game {
   // ------------------------------------------------------------ layout
 
   resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 3);
     const cw = window.innerWidth, ch = window.innerHeight;
+    const dpr = ON_PS4 ? Math.min(1, (720 * this.quality) / ch) : Math.min(window.devicePixelRatio || 1, 3);
     this.canvas.width = Math.round(cw * dpr);
     this.canvas.height = Math.round(ch * dpr);
     this.canvas.style.width = cw + "px";
@@ -1301,6 +1305,7 @@ class Game {
   touchStart(e) {
     e.preventDefault();
     this.usingTouch = true;
+    this.setPad(false);
     unlockAudio();
     if (this.overlay) return;
     for (const t of e.changedTouches) {
@@ -1362,33 +1367,116 @@ class Game {
     this.held = held;
   }
   keyDown(e) {
-    const k = e.code;
+    const k = codeOf(e);
     const handled = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space", "KeyA", "KeyD", "KeyW", "KeyZ", "KeyX", "KeyJ", "KeyC", "KeyK", "KeyV", "KeyL", "ShiftLeft", "ShiftRight", "Enter"].includes(k);
     if (handled && !this.overlay) e.preventDefault();
     unlockAudio();
+    if (this.overlay && ON_PS4 && k.startsWith("Arrow")) { Menu.move(this.ui.el, k.slice(5).toLowerCase()); e.preventDefault(); return; }
     if (e.repeat) return;
     this.usingTouch = false;
+    this.setPad(false);
     if (this.overlay) {
       if ((k === "Escape" || k === "KeyP") && this.overlay.kind === "pause") this.resume();
       return;
     }
     if (k === "Escape" || k === "KeyP") { this.pause(); return; }
     this.keys.add(k);
-    if (k === "Space" || k === "ArrowUp" || k === "KeyW" || k === "KeyZ") this.input.jumpPressed = true;
+    if (k === "Space" || k === "ArrowUp" || k === "KeyW" || k === "KeyZ" || (ON_PS4 && k === "Enter")) this.input.jumpPressed = true;
     if (k === "KeyX" || k === "KeyJ") this.input.attackPressed = true;
     if (k === "KeyC" || k === "KeyK" || k === "ShiftLeft" || k === "ShiftRight") this.input.dashPressed = true;
     if (k === "KeyV" || k === "KeyL") this.input.parryPressed = true;
     if (k === "KeyF" || k === "KeyI") this.input.shootPressed = true;
   }
-  keyUp(e) { this.keys.delete(e.code); }
+  keyUp(e) { this.keys.delete(codeOf(e)); }
+
+  setPad(on) {
+    if (this.usingPad === on) return;
+    this.usingPad = on;
+    document.body.classList.toggle("pad", on);
+    if (on) { this.usingTouch = false; this.resetTouches(); this.keys.clear(); this.cursor = null; }
+    else Menu.clear();
+  }
+
+  /** Controller input, once per frame before update(). */
+  padFrame(t) {
+    Pad.poll();
+    if (Pad.active) this.setPad(true);
+    if (!this.usingPad) return;
+    if (!Pad.connected) { // unplugged or out of battery
+      this.setPad(false);
+      this.input.moveX = 0; this.input.jumpHeld = false;
+      this.pause();
+      return;
+    }
+    if (this.overlay) {
+      if (this.overlay.kind === "pause" && (Pad.hit("options", "touchpad") || (Pad.hit("circle") && this.ui.screen === "pause"))) { this.resume(); return; }
+      if (Pad.hit("circle") && this.ui.el.querySelector('[data-act="back"]')) { this.ui.act("back"); return; }
+      Menu.update(this.ui.el, t);
+      return;
+    }
+    if (Pad.hit("options", "touchpad")) { this.pause(); return; }
+    if (Pad.hit("cross")) this.press("jump");
+    if (Pad.hit("square")) this.press("attack");
+    if (Pad.hit("triangle")) this.press("shoot");
+    if (Pad.hit("circle", "r1", "r2")) this.press("dash");
+    if (Pad.hit("l1", "l2")) this.press("parry");
+  }
+
+  /** What to call an action on screen, for the input being used. */
+  label(k) {
+    if (this.usingPad) return { jump: "✕", dash: "○", parry: "L1", shoot: "△" }[k];
+    if (this.cursor) return { jump: "✕", dash: "✕ after a double jump", parry: "✕ with the pointer below you", shoot: "automatic" }[k];
+    return { jump: "⤒", dash: "➤", parry: "◈", shoot: "✦" }[k];
+  }
+
+  // The PS4 browser may keep the controller to itself and only move its pointer. Then the hero runs
+  // towards the pointer, ✕ (a click) jumps, and strikes and bolts happen on their own.
+  cursorMove(e) {
+    if (!ON_PS4 || this.usingPad) return;
+    const r = this.canvas.getBoundingClientRect();
+    this.cursor = this.hudPoint(e.clientX - r.left, e.clientY - r.top);
+  }
+  heroHud() { const c = this.player.body.center; return { x: c.x - this.cam.x, y: c.y - this.cam.y }; }
+  cursorDown() {
+    const p = this.player, b = p.body;
+    this.cursorHeld = true;
+    if (Save.hasParry && this.cursor.y < this.heroHud().y - 45) this.press("parry");
+    else if (b.onGround || p.coyote > 0 || p.airJumps > 0) this.press("jump");
+    else if (Save.hasDash) this.press("dash");
+  }
+  autoFight() {
+    const p = this.player, near = inset(p.attackRect, -8, -8), c = p.body.center;
+    const foes = this.enemies.filter((e) => !e.dead).map((e) => e.body);
+    if (this.boss && this.boss.vulnerable) foes.push(this.boss.body);
+    for (const f of foes) {
+      if (rectsIntersect(near, f.rect)) this.input.attackPressed = true;
+      const dx = (f.center.x - c.x) * p.facing;
+      if (dx > 0 && dx < 320 && Math.abs(f.center.y - c.y) < 160) this.input.shootPressed = true;
+    }
+  }
   pointerDown(e) {
     if (e.pointerType === "touch") return; // handled by touch events
     if (this.overlay) return;
     const r = this.canvas.getBoundingClientRect();
     const p = this.hudPoint(e.clientX - r.left, e.clientY - r.top);
-    if (hypot(p.x - this.pauseBtn.x, p.y - this.pauseBtn.y) < 32) this.pause();
+    if (hypot(p.x - this.pauseBtn.x, p.y - this.pauseBtn.y) < 32) { this.pause(); return; }
+    if (ON_PS4 && !this.usingPad) { this.cursor = p; this.cursorDown(); }
   }
   pollKeys() {
+    if (this.usingPad) {
+      this.input.moveX = Pad.dx;
+      this.input.jumpHeld = Pad.down("cross");
+      return;
+    }
+    if (ON_PS4 && this.state === "playing") {
+      this.autoFight();
+      if (this.cursor && !this.keys.size) {
+        const dx = this.cursor.x - this.heroHud().x;
+        this.input.moveX = Math.abs(dx) < 22 ? 0 : clamp(dx / 60, -1, 1);
+        this.input.jumpHeld = !!this.cursorHeld;
+        return;
+      }
+    }
     if (this.stickTouch !== null || this.usingTouch) {
       this.input.jumpHeld = this.held?.has("jump") ?? false;
       return;
@@ -1443,7 +1531,7 @@ class Game {
         Save.hasUpdraft = true;
         haptic(1);
         this.burst(pos, 0x9fe8ff, 24);
-        this.showBanner("Updraft Plume: press ⤒ again in mid-air to double jump", 3.5);
+        this.showBanner(`Updraft Plume: press ${this.label("jump")} again in mid-air to double jump`, 3.5);
       }
     }
     let nearShrine = false;
@@ -1860,7 +1948,7 @@ class Game {
     this.player.hp = this.player.maxHp;
     if (b.key === "forgefather") {
       Save.hasTriple = true;
-      this.showBanner("Forge Heart absorbed: Ember Bolt (✦) now fires three shots. The seal to the east breaks!", 4);
+      this.showBanner(`Forge Heart absorbed: Ember Bolt (${this.label("shoot")}) now fires three shots. The seal to the east breaks!`, 4);
     } else if (b.key === "seer" || b.key === "slagmaw") {
       Save.maxHp = Save.maxHp + 1;
       this.player.maxHp = Save.maxHp;
@@ -1868,10 +1956,10 @@ class Game {
       this.showBanner("Ember Vessel absorbed: +1 heart. The seal ahead breaks!", 3.5);
     } else if (b.key === "warden") {
       Save.hasDash = true;
-      this.showBanner("Cinder Heart absorbed: DASH (➤) unlocked. Dash through cracked walls!", 4);
+      this.showBanner(`Cinder Heart absorbed: DASH (${this.label("dash")}) unlocked. Dash through cracked walls!`, 4);
     } else if (b.key === "matron") {
       Save.hasParry = true;
-      this.showBanner("Gloom Mirror absorbed: PARRY (◈) unlocked. Time it to reflect shots!", 4);
+      this.showBanner(`Gloom Mirror absorbed: PARRY (${this.label("parry")}) unlocked. Time it to reflect shots!`, 4);
     } else {
       store.set("ef.run", this.runTime.toFixed(1));
       this.showVictory();
@@ -2201,7 +2289,7 @@ class Game {
       const x = -halfW + 48 + L + i * 26, y = Y(halfH - 30);
       const full = i < p.hp;
       c.save(); c.translate(x, y); c.rotate(Math.PI / 4);
-      if (full) { c.shadowColor = col(0xff7a3a); c.shadowBlur = 6 * this.dpr; }
+      if (full) { c.shadowColor = col(0xff7a3a); c.shadowBlur = ON_PS4 ? 0 : 6 * this.dpr; }
       rrect(0, 0, 14, 14, 2, full ? col(0xff7a3a) : "rgba(0,0,0,0.4)", full ? col(0xffd27a) : "rgba(255,255,255,0.3)", 2);
       c.restore();
     }
@@ -2254,7 +2342,7 @@ class Game {
     if (bn.t < btotal) {
       const a = bn.t < 0.25 ? bn.t / 0.25 : bn.t < 0.25 + bn.dur ? 1 : 1 - (bn.t - 0.25 - bn.dur) / 0.5;
       c.save();
-      c.shadowColor = "rgba(0,0,0,0.8)"; c.shadowBlur = 4 * this.dpr;
+      c.shadowColor = "rgba(0,0,0,0.8)"; c.shadowBlur = ON_PS4 ? 0 : 4 * this.dpr;
       this.hudText(bn.text, 0, 40, 17, col(0xfff0c8), 700, "normal", a);
       c.restore();
     }
@@ -2270,6 +2358,7 @@ class Game {
   }
 
   usingTouchUI() {
+    if (this.usingPad || ON_PS4) return false;
     return this.usingTouch || (matchMedia && matchMedia("(pointer: coarse)").matches);
   }
 
@@ -2315,7 +2404,9 @@ class UI {
     this.el.hidden = false;
     this.el.scrollTop = 0;
     const first = this.el.querySelector("button");
-    if (first && !this.g.usingTouchUI()) first.focus({ preventScroll: true });
+    Menu.clear();
+    if (this.g.usingPad || ON_PS4) Menu.ensure(this.el);
+    else if (first && !this.g.usingTouchUI()) first.focus({ preventScroll: true });
   }
   hide() { this.el.hidden = true; this.el.innerHTML = ""; this.screen = null; }
 
@@ -2327,6 +2418,7 @@ class UI {
     if (Save.damage !== 1) stats.push(`Damage <b>×${Save.damage}</b>`);
     const tip = isIOS() && !isStandalone()
       ? `<p class="tip">Tip: tap Share, then <b>Add to Home Screen</b>, to play full screen.</p>` : "";
+    const input = ON_PS4 ? `<p class="tip" id="padline"></p>` : "";
     this.show(`
       <div class="home">
         <div class="brand">
@@ -2335,6 +2427,7 @@ class UI {
           <p class="sub">Descend the Sunken Forge. Rekindle the last ember.</p>
           <p class="stats">${stats.join(" · ")}</p>
           ${tip}
+          ${input}
         </div>
         <div class="actions">
           ${has ? `<button class="primary" data-act="continue">Continue</button>` : ""}
@@ -2392,15 +2485,16 @@ class UI {
       <div class="panel wide">
         <h2>Controls</h2>
         <table>
-          <tr><th></th><th>Touch</th><th>Keyboard</th></tr>
-          <tr><td>Move</td><td>Left thumb (joystick)</td><td>Arrows / A D</td></tr>
-          <tr><td>Jump</td><td>⤒ (tap again in mid-air)</td><td>Space / W / Z</td></tr>
-          <tr><td>Strike</td><td>⚔&#xFE0E;</td><td>X / J</td></tr>
-          <tr><td>Ember Bolt</td><td>✦ (aims at nearby foes)</td><td>F / I</td></tr>
-          <tr><td>Dash</td><td>➤&#xFE0E; (after boss 1)</td><td>C / Shift</td></tr>
-          <tr><td>Parry</td><td>◈ (after boss 2)</td><td>V / L</td></tr>
-          <tr><td>Pause</td><td>❚❚ top right</td><td>Esc / P</td></tr>
+          <tr><th></th><th>PS4 controller</th><th>Touch</th><th>Keyboard</th></tr>
+          <tr><td>Move</td><td>Left stick / D-pad</td><td>Left thumb (joystick)</td><td>Arrows / A D</td></tr>
+          <tr><td>Jump</td><td>✕</td><td>⤒ (tap again in mid-air)</td><td>Space / W / Z</td></tr>
+          <tr><td>Strike</td><td>□</td><td>⚔&#xFE0E;</td><td>X / J</td></tr>
+          <tr><td>Ember Bolt</td><td>△</td><td>✦ (aims at nearby foes)</td><td>F / I</td></tr>
+          <tr><td>Dash</td><td>○ / R1 / R2</td><td>➤&#xFE0E; (after boss 1)</td><td>C / Shift</td></tr>
+          <tr><td>Parry</td><td>L1 / L2</td><td>◈ (after boss 2)</td><td>V / L</td></tr>
+          <tr><td>Pause</td><td>OPTIONS</td><td>❚❚ top right</td><td>Esc / P</td></tr>
         </table>
+        ${ON_PS4 ? `<p class="sub">If the PS4 only moves its pointer: point where you want to run and press ✕ to jump. Strikes and bolts are automatic. Press ✕ again after a double jump to dash, or with the pointer below you to parry.</p>` : ""}
         <p class="sub">Glowing circles and pillars on the floor are about to erupt: get clear, or dash through. Jump over expanding fire rings, or parry them.</p>
         <button class="primary" data-act="back">Back</button>
       </div>`, "controls");
@@ -2430,9 +2524,9 @@ class UI {
       case "new":
         if (Save.hasSave && btn.dataset.armed !== "1") {
           btn.dataset.armed = "1";
-          btn.textContent = "Tap again to erase progress";
+          btn.textContent = g.usingPad ? "Press ✕ again to erase progress" : "Tap again to erase progress";
           btn.classList.add("danger");
-          setTimeout(() => { if (btn.isConnected) { btn.dataset.armed = ""; btn.textContent = "New Journey"; btn.classList.remove("danger"); } }, 3000);
+          setTimeout(() => { if (this.el.contains(btn)) { btn.dataset.armed = ""; btn.textContent = "New Journey"; btn.classList.remove("danger"); } }, 3000);
           return;
         }
         g.startGame(true);
@@ -2457,13 +2551,26 @@ function boot() {
   const game = new Game(canvas);
   game.ui = new UI(game);
   game.showTitle();
-  window.__emberfall = game; // handy for debugging
+  window.__emberfall = game; window.__pad = Pad; // handy for debugging
 
   canvas.addEventListener("touchstart", (e) => game.touchStart(e), { passive: false });
   canvas.addEventListener("touchmove", (e) => game.touchMove(e), { passive: false });
   canvas.addEventListener("touchend", (e) => game.touchEnd(e), { passive: false });
   canvas.addEventListener("touchcancel", (e) => game.touchEnd(e), { passive: false });
-  canvas.addEventListener("pointerdown", (e) => game.pointerDown(e));
+  canvas.addEventListener(ON_PS4 ? "mousedown" : "pointerdown", (e) => game.pointerDown(e));
+  if (!ON_PS4) window.addEventListener("mousemove", (e) => { if (Math.abs(e.movementX) + Math.abs(e.movementY) > 4) game.setPad(false); });
+  if (ON_PS4) {
+    window.addEventListener("mousemove", (e) => game.cursorMove(e));
+    window.addEventListener("mouseup", () => { game.cursorHeld = false; });
+    // Shows what the console passes to the page, so a photo of the title screen is enough to diagnose input.
+    let last = "none";
+    for (const type of ["keydown", "mousemove", "mousedown", "wheel"])
+      window.addEventListener(type, (e) => { last = type === "keydown" ? `key ${e.keyCode}` : type; }, true);
+    setInterval(() => {
+      const el = document.getElementById("padline");
+      if (el) el.textContent = `Controller detected: ${Pad.connected ? "yes" : "no"} · Last input: ${Pad.connected && Pad.lastRaw ? Pad.lastRaw : last}`;
+    }, 300);
+  }
   window.addEventListener("keydown", (e) => game.keyDown(e));
   window.addEventListener("keyup", (e) => game.keyUp(e));
   window.addEventListener("blur", () => { game.keys.clear(); game.resetTouches(); });
@@ -2480,12 +2587,20 @@ function boot() {
   window.addEventListener("orientationchange", () => setTimeout(onResize, 250));
   onResize();
 
-  let last = performance.now();
+  let last = performance.now(), slow = 1 / 60, tuned = last;
   function frame(t) {
     const dt = Math.max(0, (t - last) / 1000);
     last = t;
     now = t / 1000;
-    if (!game.paused && !document.hidden) game.update(dt);
+    game.padFrame(t);
+    if (!game.paused && !document.hidden) {
+      if (ON_PS4) {
+        // Slow console browser: catch up in small steps, and lower the resolution if frames stay slow.
+        for (let left = Math.min(dt, 0.1); left > 0.0005; left -= 1 / 30) game.update(Math.min(left, 1 / 30));
+        slow = slow * 0.97 + Math.min(dt, 0.2) * 0.03;
+        if (slow > 0.03 && game.quality > 0.5 && t - tuned > 3000) { game.quality -= 0.25; game.resize(); tuned = t; }
+      } else game.update(dt);
+    }
     game.render(game.paused ? 0 : Math.min(dt, 1 / 30));
     requestAnimationFrame(frame);
   }

@@ -1,7 +1,7 @@
 // Offline cache so the home-screen app works without a connection.
 // Bump VERSION whenever the game files change.
-const VERSION = "emberfall-v2";
-const FILES = ["./", "index.html", "game.js", "rooms.js", "manifest.webmanifest",
+const VERSION = "emberfall-v3";
+const FILES = ["./", "index.html", "app.js", "manifest.webmanifest",
   "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png"];
 
 self.addEventListener("install", (e) => {
